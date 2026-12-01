@@ -255,7 +255,7 @@ export const packageBookings = pgTable("package_bookings", {
 export const packagePayments = pgTable("package_payments", {
   id:               text("id").primaryKey().default(sql`gen_random_uuid()`),
   packageBookingId: text("package_booking_id").notNull().references(() => packageBookings.id, { onDelete: "cascade" }),
-  gateway:          text("gateway").$type<"NOMOD" | "AGENT_WALLET" | "MANUAL">().notNull(),
+  gateway:          text("gateway").$type<"NOMOD" | "STRIPE" | "AGENT_WALLET" | "MANUAL">().notNull(),
   kind:             text("kind").$type<"FULL" | "DEPOSIT" | "BALANCE" | "REFUND">().notNull(),
   gatewayOrderId:   text("gateway_order_id"),     // Nomod link id
   gatewayPaymentId: text("gateway_payment_id"),   // Nomod charge id

@@ -34,7 +34,7 @@ const num = (v: unknown) => { const n = Number(v); return Number.isFinite(n) ? n
 const ip = (c: Ctx) => c.req.header("cf-connecting-ip") ?? null;
 const dateStr = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
 // package_payments.gateway is a text column; its TS union does not list STRIPE yet.
-const STRIPE_GATEWAY = "STRIPE" as unknown as "NOMOD";
+const STRIPE_GATEWAY = "STRIPE" as const;
 
 export const packageOpsPublicRoutes = new Hono<{ Bindings: Env; Variables: Variables }>();
 export const packageOpsAdminRoutes = new Hono<{ Bindings: Env; Variables: Variables }>();
