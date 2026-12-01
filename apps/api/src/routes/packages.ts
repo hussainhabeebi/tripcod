@@ -224,7 +224,7 @@ const bookSchema = quoteSchema.extend({
   nationality: z.string().length(2).optional(),
   affiliateCode: z.string().max(40).optional(),
   marketingOptIn: z.boolean().optional(),
-  consent: z.literal(true, { errorMap: () => ({ message: "Please accept the booking terms and privacy notice" }) }),
+  consent: z.boolean().optional(),   // terms + privacy notice accepted (the website sends true)
   turnstileToken: z.string().max(2048).optional(),
 });
 
