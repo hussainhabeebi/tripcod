@@ -56,16 +56,10 @@ export default function BookFlow({ pkg, initialDeparture, initialDate, initialRo
   const [consent, setConsent] = useState(false);
   const [token, setToken] = useState("");
   const [tsReset, setTsReset] = useState(0);
-  const [payOptions, setPayOptions] = useState<{ nomod: boolean; stripe: boolean }>({ nomod: true, stripe: false });
-  const [payMethod, setPayMethod] = useState<"NOMOD" | "STRIPE">("NOMOD");
   const quotedOnce = useRef(false);
 
   useEffect(() => {
     trackEvent("BOOK_START", pkg.slug);
-    holidayApi<{ nomod: boolean; stripe: boolean }>("/ops/payment-options").then((o) => {
-      setPayOptions(o);
-      if (!o.nomod && o.stripe) setPayMethod("STRIPE");
-    }).catch(() => {});
   }, [pkg.slug]);
   const restored = useRef(false);
   const headingRef = useRef<HTMLHeadingElement>(null);
@@ -218,20 +212,13 @@ export default function BookFlow({ pkg, initialDeparture, initialDate, initialRo
             ...(s.specialRequests.trim() ? { specialRequests: s.specialRequests.trim() } : {}),
             ...(s.nationality ? { nationality: s.nationality } : {}),
             ...(affiliateCode() ? { affiliateCode: affiliateCode() } : {}),
-            marketingOptIn: Boolean(s.marketingOptIn), consent: true, paymentGateway: payMethod === "STRIPE" ? "STRIPE" : "NOMOD",
+            marketingOptIn: Boolean(s.marketingOptIn), consent: true,
             ...(token ? { turnstileToken: token } : {}),
           }),
         },
       );
       try { localStorage.setItem(accessTokenKey(res.booking.reference), res.accessToken); sessionStorage.removeItem(storageKey); } catch {}
       const bookingPage = withLang(res.bookingUrl, lang);
-      if (payMethod === "STRIPE") {
-        try {
-          const st = await holidayApi<{ paymentUrl: string }>(`/ops/bookings/${encodeURIComponent(res.booking.reference)}/pay-stripe`, { method: "POST", body: JSON.stringify({ t: res.accessToken }) });
-          window.location.assign(st.paymentUrl);
-        } catch { window.location.assign(bookingPage); }
-        return;
-      }
       window.location.assign(res.payment?.paymentUrl ?? bookingPage);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Could not create your booking");
@@ -450,21 +437,6 @@ export default function BookFlow({ pkg, initialDeparture, initialDate, initialRo
                 <ul className="hol-plain">{s.travellers.map((t, i) => <li key={i}>{[t.title, t.firstName, t.lastName].filter(Boolean).join(" ")} <small className="hol-muted">({t.type.toLowerCase()})</small></li>)}</ul>
                 <p className="hol-muted">Confirmation goes to {s.contact.email}.</p>
               </section>
-              {payOptions.stripe && payOptions.nomod && (
-                <section className="hol-panel" aria-labelledby="pm">
-                  <h2 id="pm">Payment method</h2>
-                  <div className="hol-plans" role="radiogroup" aria-label="Payment method">
-                    <label className={`hol-plan${payMethod === "NOMOD" ? " is-on" : ""}`}>
-                      <input type="radio" name="pm" checked={payMethod === "NOMOD"} onChange={() => setPayMethod("NOMOD")} />
-                      <strong>Card, Apple Pay, Google Pay</strong><span>Also Tabby / Tamara instalments where available</span>
-                    </label>
-                    <label className={`hol-plan${payMethod === "STRIPE" ? " is-on" : ""}`}>
-                      <input type="radio" name="pm" checked={payMethod === "STRIPE"} onChange={() => setPayMethod("STRIPE")} />
-                      <strong>International card</strong><span>Visa, Mastercard, Amex issued outside India and the UAE (Stripe)</span>
-                    </label>
-                  </div>
-                </section>
-              )}
               <section className="hol-panel hol-consent" aria-label="Terms and privacy">
                 <label className="hol-check">
                   <input type="checkbox" checked={consent} onChange={(e) => setConsent(e.target.checked)} required aria-required="true" />

@@ -25,9 +25,7 @@ export default function BookingStatus({ reference }: { reference: string }) {
   const [error, setError] = useState("");
   const [waiting, setWaiting] = useState(paymentResult === "success");
   const [paying, setPaying] = useState(false);
-  const [stripeOn, setStripeOn] = useState(false);
 
-  useEffect(() => { holidayApi<{ stripe: boolean }>("/ops/payment-options").then((o) => setStripeOn(Boolean(o.stripe))).catch(() => {}); }, []);
 
   // Purchase conversion, once per booking, after a successful payment.
   useEffect(() => {
@@ -70,11 +68,11 @@ export default function BookingStatus({ reference }: { reference: string }) {
     return () => { cancelled = true; clearTimeout(timer); };
   }, [token, reference, paymentResult]);
 
-  async function pay(method: "NOMOD" | "STRIPE" = "NOMOD") {
+  async function pay() {
     if (!token) return;
     setPaying(true); setError("");
     try {
-      const path = method === "STRIPE" ? `/ops/bookings/${encodeURIComponent(reference)}/pay-stripe` : `/bookings/${encodeURIComponent(reference)}/pay`;
+      const path = `/bookings/${encodeURIComponent(reference)}/pay`;
       const res = await holidayApi<{ paymentUrl: string }>(path, { method: "POST", body: JSON.stringify({ t: token }) });
       window.location.assign(res.paymentUrl);
     } catch (e) {
@@ -121,10 +119,9 @@ export default function BookingStatus({ reference }: { reference: string }) {
           </dl>
           {due && (b.status === "HELD" || b.status === "CONFIRMED") && (
             <>
-              <button type="button" className="tc-btn tc-btn-amber hol-btn-block" onClick={() => pay("NOMOD")} disabled={paying || waiting}>
+              <button type="button" className="tc-btn tc-btn-amber hol-btn-block" onClick={() => pay()} disabled={paying || waiting}>
                 {paying ? "Opening secure payment…" : `Pay ${due.kind === "DEPOSIT" ? "deposit " : due.kind === "BALANCE" ? "balance " : ""}${formatMoney(due.amount, b.currency)}`}
               </button>
-              {stripeOn && <button type="button" className="tc-btn hol-btn-ghost hol-btn-block" onClick={() => pay("STRIPE")} disabled={paying || waiting}>Pay by international card (Stripe)</button>}
             </>
           )}
           {b.status === "EXPIRED" && data.package && <a className="tc-btn tc-btn-dark hol-btn-block" href={`/holidays/${data.package.slug}`}>Book again</a>}

@@ -1,34 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createHmac } from "node:crypto";
-import { verifyStripeSignature, toMinorUnits, timingSafeEqual } from "../src/lib/stripe.js";
 import { alertKey, allocateRooms, anonymiseProblem, cashbackAmount, csvCell, invoiceBreakdown, toCsv } from "../src/lib/package-ops.js";
 import { renderDocument } from "../src/lib/package-docs.js";
 import { DEFAULT_PACKAGE_OPS_SETTINGS } from "../src/lib/package-ops.js";
 import type { PackageBookingRow } from "../src/lib/packages.js";
-
-const SECRET = "whsec_test_secret";
-const sign = (t: number, body: string) => createHmac("sha256", SECRET).update(`${t}.${body}`).digest("hex");
-
-test("stripe: valid signature within tolerance passes", async () => {
-  const body = JSON.stringify({ id: "evt_1", type: "checkout.session.completed" });
-  const now = 1_800_000_000;
-  assert.equal(await verifyStripeSignature(SECRET, `t=${now},v1=${sign(now, body)}`, body, now), true);
-  // Several v1 signatures (secret rotation): any match is enough.
-  assert.equal(await verifyStripeSignature(SECRET, `t=${now},v1=deadbeef,v1=${sign(now, body)}`, body, now + 10), true);
-});
-
-test("stripe: tampered, stale or malformed signatures fail", async () => {
-  const body = "{\"a\":1}";
-  const now = 1_800_000_000;
-  assert.equal(await verifyStripeSignature(SECRET, `t=${now},v1=${sign(now, body)}`, body + " ", now), false);
-  assert.equal(await verifyStripeSignature(SECRET, `t=${now},v1=${sign(now, body)}`, body, now + 301), false);
-  assert.equal(await verifyStripeSignature(SECRET, `v1=${sign(now, body)}`, body, now), false);
-  assert.equal(await verifyStripeSignature(SECRET, null, body, now), false);
-  assert.equal(await verifyStripeSignature("other", `t=${now},v1=${sign(now, body)}`, body, now), false);
-  assert.equal(timingSafeEqual("abc", "abd"), false);
-  assert.equal(toMinorUnits(1286.255), 128626);
-});
 
 test("csv: quoting and formula injection protection", () => {
   assert.equal(csvCell("plain"), "plain");

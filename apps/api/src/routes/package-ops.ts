@@ -1,14 +1,13 @@
-// Package operations endpoints: documents, waitlist, privacy, Stripe,
+// Package operations endpoints: documents, waitlist, privacy,
 // visa check, display currencies, events, promo codes, affiliates, settings.
 //   /api/packages/ops/*        public (website; booking access token where needed)
 //   /api/admin/package-ops/*   admin
-//   /webhooks/stripe-packages  Stripe webhook
 
 import { Hono } from "hono";
 import type { Context } from "hono";
 import { zValidator } from "@hono/zod-validator";
 import { z } from "zod";
-import { and, asc, desc, eq, gte, inArray, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
 import {
   packageAddons, packageAffiliates, packageBookings, packageDepartures, packageEvents, packagePayments,
   packagePromoCodes, packageWaitlist, tourPackages,
@@ -18,27 +17,23 @@ import { audit } from "../lib/agent-program.js";
 import { aiRateLimit } from "../lib/cf-ai.js";
 import { getFx } from "../lib/fx.js";
 import {
-  CURRENCIES, PackageError, applyPackagePayment, bookingView, customerBookingUrl, departureView, loadPackage,
-  nextPaymentDue, promoProblem, resolvePromo, round2, type PackageBookingRow,
+  CURRENCIES, PackageError, bookingView, departureView, loadPackage,
+  promoProblem, resolvePromo, round2, type PackageBookingRow,
 } from "../lib/packages.js";
 import {
   DEFAULT_PACKAGE_OPS_SETTINGS, allocateRooms, anonymiseProblem, getPackageOpsSettings, invoiceBreakdown,
   packageForDocs, recordEvent, savePackageOpsSettings, toCsv, todayIso, travellerName,
 } from "../lib/package-ops.js";
 import { DOC_KINDS, renderDocument, type DocKind } from "../lib/package-docs.js";
-import { createCheckoutSession, stripeConfigured, verifyStripeSignature } from "../lib/stripe.js";
 import { packageErrorResponse, requireHuman } from "./packages.js";
 
 type Ctx = Context<{ Bindings: Env; Variables: Variables }>;
 const num = (v: unknown) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
 const ip = (c: Ctx) => c.req.header("cf-connecting-ip") ?? null;
 const dateStr = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
-// package_payments.gateway is a text column; its TS union does not list STRIPE yet.
-const STRIPE_GATEWAY = "STRIPE" as const;
 
 export const packageOpsPublicRoutes = new Hono<{ Bindings: Env; Variables: Variables }>();
 export const packageOpsAdminRoutes = new Hono<{ Bindings: Env; Variables: Variables }>();
-export const stripePackagesWebhook = new Hono<{ Bindings: Env; Variables: Variables }>();
 
 async function bookingByToken(c: Ctx, reference: string, token: string | undefined | null) {
   if (!token || token.length < 20) throw new PackageError("BOOKING_NOT_FOUND", "Booking not found", 404);
@@ -90,51 +85,7 @@ packageOpsPublicRoutes.get("/payment-options", async (c) => {
   const raw = await c.env.TENANT_CACHE_KV.get(`admin_settings:${c.get("tenantId")}:payments`).catch(() => null);
   let s: Record<string, any> | null = null;
   try { s = raw ? JSON.parse(raw) : null; } catch {}
-  return c.json({ nomod: Boolean(s?.nomod?.enabled && (s.nomod.apiKey || c.env.NOMOD_API_KEY)), stripe: stripeConfigured(c.env) });
-});
-
-async function stripeLinkFor(c: Ctx, b: PackageBookingRow) {
-  if (!stripeConfigured(c.env)) throw new PackageError("STRIPE_NOT_CONFIGURED", "Card payments via Stripe are not available right now", 503);
-  const due = nextPaymentDue(b);
-  if (!due) throw new PackageError("NOTHING_DUE", "Nothing is due on this booking", 409);
-  if (b.status === "EXPIRED" || (b.status === "HELD" && b.holdExpiresAt && b.holdExpiresAt.getTime() < Date.now())) {
-    throw new PackageError("BOOKING_EXPIRED", "The seat hold has expired. Please book again.", 410);
-  }
-  const db = c.get("db");
-  // Re-use a recent unpaid session for the same amount.
-  const [pending] = await db.select().from(packagePayments).where(and(
-    eq(packagePayments.packageBookingId, b.id), eq(packagePayments.gateway, STRIPE_GATEWAY), eq(packagePayments.status, "PENDING"),
-    eq(packagePayments.amount, due.amount.toFixed(2)), gte(packagePayments.createdAt, new Date(Date.now() - 20 * 60_000)),
-  )).orderBy(desc(packagePayments.createdAt)).limit(1);
-  if (pending?.paymentUrl) return { paymentId: pending.id, paymentUrl: pending.paymentUrl, amount: due.amount, currency: b.currency, kind: due.kind, gateway: "STRIPE" as const };
-
-  const back = customerBookingUrl(b);
-  const session = await createCheckoutSession(c.env.STRIPE_SECRET_KEY!, {
-    amount: due.amount, currency: b.currency, name: `${b.packageTitle} (${b.reference})`,
-    description: `Holiday ${due.kind.toLowerCase()}, travel ${b.travelDate}`,
-    successUrl: b.returnUrl || `${back}&payment=success`, cancelUrl: b.cancelUrl || `${back}&payment=failed`,
-    clientReferenceId: b.reference, customerEmail: b.anonymizedAt ? null : b.contactEmail,
-    metadata: { packageBookingId: b.id, reference: b.reference, kind: due.kind },
-  }, `pkg:${b.id}:${due.kind}:${num(b.paidAmount)}:${Math.floor(Date.now() / 600_000)}`).catch((err) => {
-    console.error("[package-ops] Stripe session", err);
-    throw new PackageError("PAYMENT_LINK_FAILED", "Could not start the card payment. Please try again.", 502);
-  });
-  const [row] = await db.insert(packagePayments).values({
-    packageBookingId: b.id, gateway: STRIPE_GATEWAY, kind: due.kind, gatewayOrderId: session.id, paymentUrl: session.url,
-    amount: due.amount.toFixed(2), currency: b.currency, status: "PENDING",
-  }).returning({ id: packagePayments.id });
-  if (b.status === "HELD") {
-    await db.update(packageBookings).set({ holdExpiresAt: sql`GREATEST(${packageBookings.holdExpiresAt}, now() + interval '30 minutes')`, updatedAt: new Date() })
-      .where(and(eq(packageBookings.id, b.id), eq(packageBookings.status, "HELD")));
-  }
-  return { paymentId: row.id, paymentUrl: session.url, amount: due.amount, currency: b.currency, kind: due.kind, gateway: "STRIPE" as const };
-}
-
-packageOpsPublicRoutes.post("/bookings/:reference/pay-stripe", zValidator("json", z.object({ t: z.string().min(20).max(100) })), async (c) => {
-  try {
-    const b = await bookingByToken(c, c.req.param("reference"), c.req.valid("json").t);
-    return c.json(await stripeLinkFor(c, b));
-  } catch (err) { return packageErrorResponse(c, err); }
+  return c.json({ nomod: Boolean(s?.nomod?.enabled && (s.nomod.apiKey || c.env.NOMOD_API_KEY)) });
 });
 
 // Waitlist for a sold-out departure.
@@ -276,33 +227,6 @@ packageOpsPublicRoutes.post("/privacy/:reference/marketing", zValidator("json", 
 });
 
 // ════════════════════════════════════════════════════════════════════════════
-// Stripe webhook
-// ════════════════════════════════════════════════════════════════════════════
-
-stripePackagesWebhook.post("/", async (c) => {
-  if (!stripeConfigured(c.env)) return c.json({ error: "Stripe is not configured", code: "STRIPE_NOT_CONFIGURED" }, 503);
-  const raw = await c.req.text();
-  if (!(await verifyStripeSignature(c.env.STRIPE_WEBHOOK_SECRET!, c.req.header("stripe-signature"), raw))) {
-    return c.json({ error: "Invalid signature" }, 400);
-  }
-  let event: { type?: string; data?: { object?: Record<string, any> } };
-  try { event = JSON.parse(raw); } catch { return c.json({ error: "Invalid JSON" }, 400); }
-  const session = event.data?.object ?? {};
-  const sessionId = typeof session.id === "string" ? session.id : "";
-  if (!sessionId) return c.json({ ok: true, ignored: true });
-  const db = c.get("db");
-  const [pay] = await db.select().from(packagePayments).where(and(eq(packagePayments.gateway, STRIPE_GATEWAY), eq(packagePayments.gatewayOrderId, sessionId))).limit(1);
-  if (!pay) return c.json({ ok: true, matched: false });
-
-  if ((event.type === "checkout.session.completed" && session.payment_status === "paid") || event.type === "checkout.session.async_payment_succeeded") {
-    await applyPackagePayment(c.env, db, pay.id, typeof session.payment_intent === "string" ? session.payment_intent : sessionId);
-  } else if ((event.type === "checkout.session.expired" || event.type === "checkout.session.async_payment_failed") && pay.status === "PENDING") {
-    await db.update(packagePayments).set({ status: "FAILED", updatedAt: new Date() }).where(eq(packagePayments.id, pay.id));
-  }
-  return c.json({ ok: true });
-});
-
-// ════════════════════════════════════════════════════════════════════════════
 // Admin
 // ════════════════════════════════════════════════════════════════════════════
 
@@ -312,11 +236,6 @@ packageOpsAdminRoutes.get("/docs/:bookingId/:kind", async (c) => {
     if (!DOC_KINDS.includes(kind)) return c.json({ error: "Unknown document" }, 404);
     return await docResponse(c, await adminBooking(c, c.req.param("bookingId")), kind, true);
   } catch (err) { return packageErrorResponse(c, err); }
-});
-
-packageOpsAdminRoutes.post("/bookings/:id/stripe-link", async (c) => {
-  try { return c.json(await stripeLinkFor(c, await adminBooking(c, c.req.param("id")))); }
-  catch (err) { return packageErrorResponse(c, err); }
 });
 
 async function departureBookings(c: Ctx, departureId: string) {

@@ -19,7 +19,7 @@ function Status({ on, label, offText }: { on: boolean; label: string; offText: s
 export default function PackageSettingsPage() {
   const [s, setS] = useState<Settings>(EMPTY);
   const [ai, setAi] = useState<AiStatus | null>(null);
-  const [payments, setPayments] = useState<{ nomod: boolean; stripe: boolean } | null>(null);
+  const [payments, setPayments] = useState<{ nomod: boolean } | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -29,7 +29,7 @@ export default function PackageSettingsPage() {
     Promise.all([
       pkgApi<{ settings: Partial<Settings> }>("/api/admin/package-ops/settings").then((r) => setS({ ...EMPTY, ...r.settings })),
       pkgApi<AiStatus>("/api/admin/package-ai/status").then(setAi).catch(() => setAi({ available: false, gateway: false, turnstile: false })),
-      pkgApi<{ nomod: boolean; stripe: boolean }>("/api/packages/ops/payment-options").then(setPayments).catch(() => {}),
+      pkgApi<{ nomod: boolean }>("/api/packages/ops/payment-options").then(setPayments).catch(() => {}),
     ]).catch((e) => setError(e.message)).finally(() => setLoading(false));
   }, []);
 
@@ -53,10 +53,7 @@ export default function PackageSettingsPage() {
           <Status on={!!ai?.available} label="Cloudflare Workers AI (search, trip planner, translations, triage)" offText="Not available" />
           <Status on={!!ai?.gateway} label="AI Gateway (caching, rate limits, spend caps)" offText="Not set — add AI_GATEWAY_ID in the API settings" />
           <Status on={!!ai?.turnstile} label="Turnstile bot check on booking, enquiry and chat" offText="Not set — add TURNSTILE_SECRET_KEY to the API" />
-          {payments && <>
-            <Status on={payments.nomod} label="Nomod payments" offText="Not enabled (Settings → Payments)" />
-            <Status on={payments.stripe} label="Stripe card payments" offText="Not set — add STRIPE_SECRET_KEY and STRIPE_WEBHOOK_SECRET" />
-          </>}
+          {payments && <Status on={payments.nomod} label="Nomod payments" offText="Not enabled (Settings → Payments)" />}
         </div>
       </div>
 

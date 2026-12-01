@@ -121,7 +121,7 @@ ${v.agentCommission > 0 ? row("Agent commission (deducted)", -v.agentCommission)
 </tbody></table>
 <h2>Payments</h2>
 <table><thead><tr><th>Date</th><th>Method</th><th>Type</th><th class="num">Amount</th></tr></thead><tbody>
-${paid.map((p) => `<tr><td>${longDate(p.createdAt.toISOString())}</td><td>${esc(p.gateway === "AGENT_WALLET" ? "Agency wallet" : p.gateway === "MANUAL" ? "Bank / cash" : (p.gateway as string) === "STRIPE" ? "Card (Stripe)" : "Card / online")}</td><td>${esc(p.kind.toLowerCase())}</td><td class="num">${money(Number(p.amount), b.currency)}</td></tr>`).join("") || '<tr><td colspan="4" class="muted">No payments yet</td></tr>'}
+${paid.map((p) => `<tr><td>${longDate(p.createdAt.toISOString())}</td><td>${esc(p.gateway === "AGENT_WALLET" ? "Agency wallet" : p.gateway === "MANUAL" ? "Bank / cash" : "Card / online (Nomod)")}</td><td>${esc(p.kind.toLowerCase())}</td><td class="num">${money(Number(p.amount), b.currency)}</td></tr>`).join("") || '<tr><td colspan="4" class="muted">No payments yet</td></tr>'}
 ${refunds.map((p) => `<tr><td>${longDate(p.createdAt.toISOString())}</td><td colspan="2">Refund</td><td class="num">−${money(Number(p.amount), b.currency)}</td></tr>`).join("")}
 <tr class="total"><td colspan="3">Paid</td><td class="num">${money(v.paidAmount, b.currency)}</td></tr>
 ${v.outstandingAmount > 0 && b.status !== "CANCELLED" ? `<tr class="total"><td colspan="3">Balance due${b.balanceDueDate ? ` by ${longDate(b.balanceDueDate)}` : ""}</td><td class="num">${money(v.outstandingAmount, b.currency)}</td></tr>` : ""}

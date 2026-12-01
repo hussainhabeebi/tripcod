@@ -225,7 +225,6 @@ const bookSchema = quoteSchema.extend({
   affiliateCode: z.string().max(40).optional(),
   marketingOptIn: z.boolean().optional(),
   consent: z.boolean().optional(),   // terms + privacy notice accepted (the website sends true)
-  paymentGateway: z.enum(["NOMOD", "STRIPE"]).default("NOMOD"),   // STRIPE: the site calls /ops/bookings/:ref/pay-stripe next
   turnstileToken: z.string().max(2048).optional(),
 });
 
@@ -244,10 +243,8 @@ packagePublicRoutes.post("/:slug/book", zValidator("json", bookSchema), async (c
     });
     let payment: Awaited<ReturnType<typeof createPackagePaymentLink>> | null = null;
     let paymentError: string | null = null;
-    if (body.paymentGateway === "NOMOD") {
-      try { payment = await createPackagePaymentLink(c.env, db, booking); }
-      catch (err) { paymentError = err instanceof PackageError ? err.message : "Could not start the payment"; }
-    }
+    try { payment = await createPackagePaymentLink(c.env, db, booking); }
+    catch (err) { paymentError = err instanceof PackageError ? err.message : "Could not start the payment"; }
     return c.json({
       booking: bookingView(booking),
       accessToken: booking.accessToken,

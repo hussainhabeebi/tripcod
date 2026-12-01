@@ -17,8 +17,6 @@ export interface Env {
   AI:               Ai;                 // Workers AI
   AI_GATEWAY_ID?:   string;             // optional AI Gateway id (Cloudflare → AI → AI Gateway)
   TURNSTILE_SECRET_KEY?: string;        // optional: enables Turnstile checks on package booking, enquiry and chat
-  STRIPE_SECRET_KEY?:     string;       // optional: Stripe Checkout for package payments (international cards)
-  STRIPE_WEBHOOK_SECRET?: string;
   OPS_EMAIL?:       string;             // staff alerts for packages (default: email settings' ops copy address)
   DATABASE_URL:           string;   // Neon Postgres (secondary)
   JWT_SECRET:             string;
