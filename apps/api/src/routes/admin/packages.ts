@@ -17,10 +17,11 @@ import {
 import type { Env, Variables } from "../../types.js";
 import { audit } from "../../lib/agent-program.js";
 import {
-  PackageError, applyPackagePayment, bookingView, buildQuote, cancelPackageBooking, createPackageBooking, createPackagePaymentLink,
+  PackageError, applyPackagePayment, bookingView, quoteFor, cancelPackageBooking, createPackageBooking, createPackagePaymentLink,
   customerBookingUrl, expireHolds, fromPrice, loadPackage, nextPaymentDue, refundFor, round2, seatsLeft, slugify, addDays, CURRENCIES,
 } from "../../lib/packages.js";
-import { contactSchema, packageErrorResponse, quoteSchema, travellerSchema } from "../packages.js";
+import { background, contactSchema, packageErrorResponse, quoteSchema, travellerSchema } from "../packages.js";
+import { aiHooks } from "../../lib/package-ai-hooks.js";
 
 type Ctx = Context<{ Bindings: Env; Variables: Variables }>;
 const ip = (c: Ctx) => c.req.header("cf-connecting-ip") ?? null;
@@ -68,19 +69,40 @@ const packageSchema = z.object({
   b2cVisible: z.boolean().default(true), b2bVisible: z.boolean().default(true), apiVisible: z.boolean().default(true),
   featured: z.boolean().default(false), sortOrder: z.number().int().min(-1000).max(1000).default(0),
   seoTitle: z.string().max(120).nullable().optional(), seoDescription: z.string().max(320).nullable().optional(),
-  translations: z.record(z.enum(["ar", "ml"]), translationSchema).default({}),
+  translations: z.record(z.enum(["ar", "ml", "hi", "ru", "fr"]), translationSchema).default({}),
+  pricingRules: z.array(z.discriminatedUnion("type", [
+    z.object({ type: z.literal("EARLY_BIRD"), minDaysBefore: z.number().int().min(1).max(730), percent: z.number().min(-90).max(0) }),
+    z.object({ type: z.literal("LAST_MINUTE"), maxDaysBefore: z.number().int().min(0).max(120), percent: z.number().min(-90).max(200) }),
+    z.object({ type: z.literal("LOW_SEATS"), maxSeatsLeft: z.number().int().min(1).max(500), percent: z.number().min(-90).max(200) }),
+    z.object({ type: z.literal("GROUP"), minPax: z.number().int().min(2).max(200), percent: z.number().min(-90).max(0) }),
+  ])).max(12).default([]),
+  hotelTiers: z.array(z.object({
+    code: z.string().trim().regex(/^[A-Z0-9_]{2,20}$/, "Use capital letters, digits or _ for the code"), name: z.string().trim().min(2).max(60),
+    description: z.string().max(300).optional(), supplements: z.record(z.enum(CURRENCIES), z.number().min(0).max(10_000_000)).default({}),
+  })).max(6).default([]),
+  costs: z.record(z.enum(CURRENCIES), z.object({ perPerson: z.number().min(0).max(100_000_000).optional(), perBooking: z.number().min(0).max(100_000_000).optional() })).default({}),
+  taxMode: z.enum(["NONE", "GST_INDIA", "VAT_UAE"]).default("NONE"),
+  tcsApplicable: z.boolean().default(false),
+  tcsPercent: z.number().min(0).max(30).default(5),
+  visaRules: z.array(z.object({
+    nationalities: z.array(z.string().length(2).transform((x) => x.toUpperCase())).min(1).max(250),
+    requirement: z.enum(["VISA_FREE", "VISA_ON_ARRIVAL", "E_VISA", "VISA_REQUIRED"]), note: z.string().max(500).optional(), includedInPackage: z.boolean().optional(),
+  })).max(30).default([]),
+  visaDefaultNote: z.string().max(500).nullable().optional(),
+  minGroupSize: z.number().int().min(0).max(500).default(0),
+  alertDaysBefore: z.number().int().min(1).max(180).default(21),
 }).refine((p) => p.maxPax >= p.minPax, { message: "Maximum travellers must be at least the minimum", path: ["maxPax"] })
   .refine((p) => p.depositType !== "PERCENT" || p.depositValue <= 100, { message: "Deposit percent must be 100 or less", path: ["depositValue"] });
 
 type PackageInput = z.infer<typeof packageSchema>;
 function toRow(p: PackageInput) {
-  const { slug: _s, taxPercent, depositValue, agentCommissionPercent, ...rest } = p;
-  return { ...rest, taxPercent: taxPercent.toFixed(2), depositValue: depositValue.toFixed(2), agentCommissionPercent: agentCommissionPercent.toFixed(2) };
+  const { slug: _s, taxPercent, depositValue, agentCommissionPercent, tcsPercent, ...rest } = p;
+  return { ...rest, taxPercent: taxPercent.toFixed(2), depositValue: depositValue.toFixed(2), agentCommissionPercent: agentCommissionPercent.toFixed(2), tcsPercent: tcsPercent.toFixed(2) };
 }
 
 async function uniqueSlug(c: Ctx, base: string, exceptId?: string) {
   // These words are API paths next to /:slug, so a package may not use them.
-  const reserved = ["bookings", "enquiries", "media", "new"];
+  const reserved = ["bookings", "enquiries", "media", "new", "ai", "ops"];
   const root = reserved.includes(slugify(base)) ? `${slugify(base)}-package` : slugify(base);
   for (let i = 0; i < 50; i++) {
     const candidate = i === 0 ? root : `${root}-${i + 1}`;
@@ -140,6 +162,7 @@ packagesAdminRoutes.post("/", zValidator("json", packageSchema), async (c) => {
   const [row] = await c.get("db").insert(tourPackages).values({
     ...toRow(body), slug, tenantId: c.get("tenantId"), status: "DRAFT", createdById: c.get("userId") ?? null,
   }).returning();
+  background(c, aiHooks.onPackageSaved(c.env, c.get("db"), row.id));
   await audit(c.get("db"), { tenantId: c.get("tenantId"), userId: c.get("userId"), action: "PACKAGE_CREATED", entity: "TourPackage", entityId: row.id, after: { title: row.title }, ip: ip(c) });
   return c.json({ package: row }, 201);
 });
@@ -176,6 +199,7 @@ packagesAdminRoutes.put("/:id", zValidator("json", packageSchema), async (c) => 
     const slug = body.slug && slugify(body.slug) !== before.slug ? await uniqueSlug(c, body.slug, before.id) : before.slug;
     const [row] = await c.get("db").update(tourPackages).set({ ...toRow(body), slug, updatedAt: new Date() }).where(eq(tourPackages.id, before.id)).returning();
     await refreshFromPrice(c, before.id);
+    background(c, aiHooks.onPackageSaved(c.env, c.get("db"), before.id));
     await audit(c.get("db"), { tenantId: c.get("tenantId"), userId: c.get("userId"), action: "PACKAGE_UPDATED", entity: "TourPackage", entityId: row.id, before: { title: before.title, slug: before.slug }, after: { title: row.title, slug: row.slug }, ip: ip(c) });
     return c.json({ package: row });
   } catch (err) { return packageErrorResponse(c, err); }
@@ -200,6 +224,7 @@ packagesAdminRoutes.post("/:id/status", zValidator("json", z.object({ status: z.
     }
     const [row] = await c.get("db").update(tourPackages).set({ status, updatedAt: new Date(), ...(status === "PUBLISHED" && !p.publishedAt ? { publishedAt: new Date() } : {}) })
       .where(eq(tourPackages.id, p.id)).returning();
+    background(c, aiHooks.onPackageSaved(c.env, c.get("db"), p.id));
     await audit(c.get("db"), { tenantId: c.get("tenantId"), userId: c.get("userId"), action: `PACKAGE_${status}`, entity: "TourPackage", entityId: p.id, before: { status: p.status }, after: { status }, ip: ip(c) });
     return c.json({ package: row });
   } catch (err) { return packageErrorResponse(c, err); }
@@ -251,6 +276,7 @@ packagesAdminRoutes.put("/:id/itinerary", zValidator("json", z.object({
     await c.get("db").delete(packageItineraryDays).where(eq(packageItineraryDays.packageId, p.id));
     if (days.length) await c.get("db").insert(packageItineraryDays).values(days.map((d, i) => ({ ...d, dayNumber: i + 1, packageId: p.id })));
     await c.get("db").update(tourPackages).set({ updatedAt: new Date() }).where(eq(tourPackages.id, p.id));
+    background(c, aiHooks.onPackageSaved(c.env, c.get("db"), p.id));
     return c.json({ ok: true, count: days.length });
   } catch (err) { return packageErrorResponse(c, err); }
 });
@@ -403,7 +429,7 @@ packageBookingsAdminRoutes.post("/quote", zValidator("json", quoteSchema.extend(
   try {
     const body = c.req.valid("json");
     const loaded = await loadPackage(c.get("db"), c.get("tenantId"), body.packageId, "ADMIN");
-    return c.json(buildQuote(loaded, body));
+    return c.json(await quoteFor(c.get("db"), c.get("tenantId"), loaded, body));
   } catch (err) { return packageErrorResponse(c, err); }
 });
 
@@ -582,6 +608,7 @@ packageReviewsAdminRoutes.post("/", zValidator("json", z.object({
     const body = c.req.valid("json");
     await ownPackage(c, body.packageId);
     const [row] = await c.get("db").insert(packageReviews).values({ ...body, tenantId: c.get("tenantId"), status: "APPROVED" }).returning();
+    background(c, aiHooks.onReviewCreated(c.env, c.get("db"), row.id));
     return c.json({ review: row }, 201);
   } catch (err) { return packageErrorResponse(c, err); }
 });

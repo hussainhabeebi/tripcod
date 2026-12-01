@@ -21,10 +21,11 @@ import { packageBookings, packageEnquiries } from "@tripcod/db/schema";
 import type { Env, Variables } from "../types.js";
 import { requirePartnerScope } from "../middleware/partner-api-key.js";
 import {
-  PackageError, bookingView, buildQuote, cancelPackageBooking, createPackageBooking, createPackagePaymentLink,
-  departureView, detailView, expireHolds, loadPackage, searchPackages,
+  PackageError, bookingView, cancelPackageBooking, createPackageBooking, createPackagePaymentLink,
+  departureView, detailView, expireHolds, loadPackage, searchPackages, quoteFor,
 } from "../lib/packages.js";
-import { contactSchema, currencyOf, enquirySchema, packageErrorResponse, quoteSchema, searchQuery, travellerSchema } from "./packages.js";
+import { background, contactSchema, currencyOf, enquirySchema, packageErrorResponse, quoteSchema, searchQuery, travellerSchema } from "./packages.js";
+import { aiHooks } from "../lib/package-ai-hooks.js";
 
 type Ctx = Context<{ Bindings: Env; Variables: Variables }>;
 const REFERENCE_PATTERN = /^[A-Za-z0-9._:-]{1,100}$/;
@@ -92,12 +93,13 @@ partnerPackageRoutes.post("/bookings/:reference/cancel", zValidator("json", z.ob
 
 partnerPackageRoutes.post("/enquiries", zValidator("json", enquirySchema.extend({ packageSlug: z.string().max(100).optional() })), async (c) => {
   try {
-    const { packageSlug, ...body } = c.req.valid("json");
+    const { packageSlug, turnstileToken: _t, ...body } = c.req.valid("json");
     const packageId = packageSlug ? (await loadPackage(c.get("db"), c.get("tenantId"), packageSlug, "API")).pkg.id : null;
     const [row] = await c.get("db").insert(packageEnquiries).values({
       ...body, packageId, tenantId: c.get("tenantId"), source: "PARTNER_API",
       notes: `Partner: ${c.get("partnerName") ?? "API"}`,
     }).returning({ id: packageEnquiries.id });
+    background(c, aiHooks.onEnquiryCreated(c.env, c.get("db"), row.id));
     return c.json({ enquiryId: row.id, status: "NEW" }, 201);
   } catch (err) { return packageErrorResponse(c, err); }
 });
@@ -127,7 +129,7 @@ partnerPackageRoutes.post("/:slug/quote", zValidator("json", quoteSchema), async
   try {
     const body = c.req.valid("json");
     const loaded = await loadPackage(c.get("db"), c.get("tenantId"), c.req.param("slug"), "API");
-    return c.json(stripAgentFields(buildQuote(loaded, { ...body, currency: currencyOf(c, body.currency) })));
+    return c.json(stripAgentFields(await quoteFor(c.get("db"), c.get("tenantId"), loaded, { ...body, currency: currencyOf(c, body.currency) })));
   } catch (err) { return packageErrorResponse(c, err); }
 });
 
@@ -136,6 +138,8 @@ const partnerBookSchema = quoteSchema.extend({
   contact: contactSchema,
   travellers: z.array(travellerSchema).max(40).optional(),
   specialRequests: z.string().max(1000).optional(),
+  nationality: z.string().length(2).optional(),
+  affiliateCode: z.string().max(40).optional(),
   createPaymentLink: z.boolean().default(true),
   returnUrl: z.string().url().optional(),
   cancelUrl: z.string().url().optional(),
@@ -163,6 +167,7 @@ partnerPackageRoutes.post("/:slug/bookings", zValidator("json", partnerBookSchem
       contact: body.contact, travellers: body.travellers, specialRequests: body.specialRequests,
       partnerApiKeyId: apiKeyId, externalReference: body.externalReference,
       returnUrl: body.returnUrl ?? null, cancelUrl: body.cancelUrl ?? null, holdMinutes: PARTNER_HOLD_MINUTES,
+      nationality: body.nationality, affiliateCode: body.affiliateCode, consent: true,   // partner collects consent on its own site
     });
 
     let payment: Awaited<ReturnType<typeof createPackagePaymentLink>> | null = null;

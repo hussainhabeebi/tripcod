@@ -40,6 +40,8 @@ import { partnerRoutes }       from "./routes/partner.js";
 import { partnerPackageRoutes } from "./routes/partner-packages.js";
 import { packagePublicRoutes } from "./routes/packages.js";
 import { agentPackageRoutes }  from "./routes/agent-packages.js";
+import { packageAiPublicRoutes, packageAiPartnerRoutes } from "./routes/package-ai.js";
+import { packageOpsPublicRoutes, stripePackagesWebhook } from "./routes/package-ops.js";
 import { sweepPackages }       from "./lib/packages.js";
 import { createDb }            from "@tripcod/db";
 import { profileRoutes }       from "./routes/profile.js";
@@ -73,9 +75,13 @@ app.route("/api/agent-public",   agentPublicRoutes);
 app.route("/api/duffel-sandbox", duffelSandboxRoutes);
 app.route("/api/book",           bookDirectRoutes);
 app.route("/api/integrations",   integrationRoutes);
+app.route("/api/partner/v1/packages-ai", packageAiPartnerRoutes); // Packages API: AI search / planner
 app.route("/api/partner/v1/packages", partnerPackageRoutes);   // Packages API (scope "packages")
 app.route("/api/partner/v1",    partnerRoutes);
+app.route("/api/packages/ai",    packageAiPublicRoutes);    // Cloudflare AI: search, chat, planner, recommendations
+app.route("/api/packages/ops",   packageOpsPublicRoutes);   // documents, waitlist, privacy, Stripe, visa, events
 app.route("/api/packages",       packagePublicRoutes);
+app.route("/webhooks/stripe-packages", stripePackagesWebhook);
 // Guest "find my booking" — authorised by a short-lived signed trip token.
 app.route("/api/trips",          guestTripRoutes);
 app.post("/api/trips/support",   createGuestSupportRequest);

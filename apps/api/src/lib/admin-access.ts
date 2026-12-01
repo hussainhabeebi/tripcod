@@ -22,7 +22,7 @@ export const STAFF_SECTIONS = [
   { key: "support",          label: "Customer support",                    paths: ["/support-requests"] },
   { key: "finance",          label: "Finance reports",                     paths: ["/finance"] },
   { key: "logs",             label: "API logs",                            paths: ["/supplier-logs"] },
-  { key: "packages",         label: "Holiday packages (catalogue, bookings, enquiries)", paths: ["/packages", "/package-bookings", "/package-enquiries", "/package-reviews", "/package-reports"] },
+  { key: "packages",         label: "Holiday packages (catalogue, bookings, enquiries)", paths: ["/packages", "/package-bookings", "/package-enquiries", "/package-reviews", "/package-reports", "/package-ai", "/package-ops"] },
 ] as const;
 export type StaffSection = (typeof STAFF_SECTIONS)[number]["key"];
 export const STAFF_SECTION_KEYS = STAFF_SECTIONS.map((s) => s.key) as StaffSection[];

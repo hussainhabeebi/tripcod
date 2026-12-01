@@ -1,4 +1,4 @@
-import type { KVNamespace, R2Bucket, Queue, Hyperdrive, DurableObjectNamespace, D1Database } from "@cloudflare/workers-types";
+import type { KVNamespace, R2Bucket, Queue, Hyperdrive, DurableObjectNamespace, D1Database, Ai } from "@cloudflare/workers-types";
 import type { Db } from "@tripcod/db";
 
 export interface Env {
@@ -14,6 +14,12 @@ export interface Env {
   HYPERDRIVE:       Hyperdrive;   // secondary database (Neon Postgres)
   HOTEL_DB:         D1Database;   // PRIMARY database (Cloudflare D1 "tripcod-hotels"): hotel orders, airports
   TENANT_RATE_LIMITER: DurableObjectNamespace;
+  AI:               Ai;                 // Workers AI
+  AI_GATEWAY_ID?:   string;             // optional AI Gateway id (Cloudflare → AI → AI Gateway)
+  TURNSTILE_SECRET_KEY?: string;        // optional: enables Turnstile checks on package booking, enquiry and chat
+  STRIPE_SECRET_KEY?:     string;       // optional: Stripe Checkout for package payments (international cards)
+  STRIPE_WEBHOOK_SECRET?: string;
+  OPS_EMAIL?:       string;             // staff alerts for packages (default: email settings' ops copy address)
   DATABASE_URL:           string;   // Neon Postgres (secondary)
   JWT_SECRET:             string;
   GOOGLE_CLIENT_ID?:      string;

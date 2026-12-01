@@ -129,6 +129,21 @@ Infants do not use a seat.
 `paymentPlan: "DEPOSIT"` is allowed when the package has `payment.allowDeposit`
 and travel is more than `payment.balanceDueDays` away.
 
+Optional pricing inputs:
+
+| Field | Meaning |
+|---|---|
+| `promoCode` | A Tripcod promo code. An invalid or expired code fails with `400 PROMO_INVALID` and a reason. |
+| `hotelTier` | The `code` of one of the package's `hotelTiers` (a hotel upgrade, priced per person). |
+
+The quote applies the package's dynamic pricing automatically: early-bird,
+last-minute, high-demand and group rules. Each rule that applies shows up as a
+price line with `kind: "ADJUSTMENT"` and in `appliedRules`.
+
+India packages may add GST and, for INR bookings of overseas packages, TCS.
+TCS is shown as its own `TAX` line and in `tcsAmount`, and is included in
+`total`. The customer can claim TCS back in their income-tax return.
+
 The response has:
 
 - `lines[]`: label, quantity, unit price and amount; `kind` is `BASE`, `ADDON` or `TAX`.
@@ -162,6 +177,8 @@ POST /{slug}/bookings
 }
 ```
 
+- Optional: `nationality` (ISO country code, used for the visa note on documents)
+  and `affiliateCode` (your Tripcod affiliate code, for commission tracking).
 - `externalReference` (your order id) is required and makes the call
   **idempotent**. A retry with the same value returns the existing booking with
   `"duplicate": true` and `200` instead of booking twice.

@@ -20,11 +20,12 @@ import { and, desc, eq, inArray } from "drizzle-orm";
 import { packageBookings, packageEnquiries, packagePayments, tourPackages } from "@tripcod/db/schema";
 import type { Env, Variables } from "../types.js";
 import {
-  PackageError, applyPackagePayment, bookingView, buildQuote, cancelPackageBooking, createPackageBooking,
+  PackageError, applyPackagePayment, bookingView, quoteFor, cancelPackageBooking, createPackageBooking,
   createPackagePaymentLink, detailView, loadPackage, nextPaymentDue, searchPackages, round2, type PackageBookingRow,
 } from "../lib/packages.js";
 import { AgentBlocked, agentWallet, assertAgentCanBook, debitAgentWallet } from "../lib/agent-program.js";
-import { contactSchema, currencyOf, enquirySchema, packageErrorResponse, quoteSchema, searchQuery, travellerSchema } from "./packages.js";
+import { background, contactSchema, currencyOf, enquirySchema, packageErrorResponse, quoteSchema, searchQuery, travellerSchema } from "./packages.js";
+import { aiHooks } from "../lib/package-ai-hooks.js";
 
 type Ctx = Context<{ Bindings: Env; Variables: Variables }>;
 const AGENT_ROLES = ["AGENT_ADMIN", "AGENT_STAFF", "AGENT_ACCOUNTANT"];
@@ -109,10 +110,11 @@ agentPackageRoutes.post("/bookings/:reference/pay", zValidator("json", z.object(
 });
 
 agentPackageRoutes.post("/enquiries", zValidator("json", enquirySchema.extend({ packageId: z.string().max(64).optional() })), async (c) => {
-  const body = c.req.valid("json");
+  const { turnstileToken: _t, ...body } = c.req.valid("json");
   const [row] = await c.get("db").insert(packageEnquiries).values({
     ...body, packageId: body.packageId ?? null, tenantId: c.get("tenantId"), source: "PORTAL", notes: `Agency ${c.get("agentId")}`,
   }).returning({ id: packageEnquiries.id });
+  background(c, aiHooks.onEnquiryCreated(c.env, c.get("db"), row.id));
   return c.json({ ok: true, enquiryId: row.id }, 201);
 });
 
@@ -127,7 +129,7 @@ agentPackageRoutes.post("/:slug/quote", zValidator("json", quoteSchema), async (
   try {
     const body = c.req.valid("json");
     const loaded = await loadPackage(c.get("db"), c.get("tenantId"), c.req.param("slug"), "B2B");
-    return c.json(buildQuote(loaded, { ...body, currency: currencyOf(c, body.currency) }, { agentCommission: true }));
+    return c.json(await quoteFor(c.get("db"), c.get("tenantId"), loaded, { ...body, currency: currencyOf(c, body.currency) }, { agentCommission: true }));
   } catch (err) { return agentError(c, err); }
 });
 
@@ -146,7 +148,7 @@ agentPackageRoutes.post("/:slug/book", zValidator("json", quoteSchema.extend({
       tenantId: c.get("tenantId"), loaded, channel: "B2B_PORTAL",
       quoteInput: { ...body, currency: currencyOf(c, body.currency) },
       contact: body.contact, travellers: body.travellers, specialRequests: body.specialRequests,
-      agentId: c.get("agentId")!, userId: c.get("userId") ?? null,
+      agentId: c.get("agentId")!, userId: c.get("userId") ?? null, consent: true,
     });
     if (body.payWith === "WALLET") {
       try {

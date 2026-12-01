@@ -10,8 +10,11 @@ import type { Db } from "@tripcod/db";
 import {
   tourPackages, packageItineraryDays, packageDepartures, packagePrices, packageAddons,
   packageBookings, packagePayments, packageReviews, webhookConfigs,
+  packagePromoCodes, packageAffiliates,
   type CancellationTier, type PackageQuoteLine, type PackageRoomSelection, type PackageTraveller, type RoomType,
 } from "@tripcod/db/schema";
+import { aiHooks } from "./package-ai-hooks.js";
+import { opsHooks } from "./package-ops-hooks.js";
 import type { Env } from "../types.js";
 import { emailLayout, sendMail } from "./email.js";
 
@@ -155,6 +158,16 @@ export function detailView(loaded: LoadedPackage, opts: { currency: string; lang
       minAdvanceDays: pkg.minAdvanceDays, minPax: pkg.minPax, maxPax: pkg.maxPax,
     },
     ...(opts.audience === "B2B" ? { agentCommissionPercent: num(pkg.agentCommissionPercent) } : {}),
+    taxMode: pkg.taxMode, tcsApplicable: pkg.tcsApplicable, tcsPercent: num(pkg.tcsPercent),
+    hotelTiers: (pkg.hotelTiers ?? []).filter((t) => t.supplements?.[opts.currency as Currency] != null)
+      .map((t) => ({ code: t.code, name: t.name, description: t.description ?? null, supplementPerPerson: num(t.supplements[opts.currency as Currency]) })),
+    visa: { rules: pkg.visaRules ?? [], defaultNote: pkg.visaDefaultNote },
+    offers: (pkg.pricingRules ?? []).filter((r) => r.percent < 0).map((r) =>
+      r.type === "EARLY_BIRD" ? `Save ${-r.percent}% when you book ${r.minDaysBefore}+ days before travel`
+        : r.type === "GROUP" ? `Save ${-r.percent}% for groups of ${r.minPax}+`
+          : r.type === "LAST_MINUTE" ? `Last-minute deal: ${-r.percent}% off within ${r.maxDaysBefore} days of travel`
+            : `${-r.percent}% off`),
+    aiReviewSummary: pkg.aiReviewSummary ?? null,
     itinerary: days.map((d) => ({
       day: d.dayNumber, title: d.title, description: d.description, meals: d.meals, hotelName: d.hotelName,
       hotelStars: d.hotelStars, activities: d.activities, image: d.image,
@@ -255,7 +268,11 @@ export interface QuoteInput {
   rooms: PackageRoomSelection[];
   addons?: { addonId: string; quantity?: number }[];
   paymentPlan?: "FULL" | "DEPOSIT";
+  promoCode?: string | null;
+  hotelTier?: string | null;             // code from the package's hotelTiers (upgrade)
 }
+
+export type PromoRow = typeof packagePromoCodes.$inferSelect;
 
 export interface Quote {
   packageId: string; packageTitle: string; currency: Currency;
@@ -266,6 +283,8 @@ export interface Quote {
   paymentPlan: "FULL" | "DEPOSIT"; depositAmount: number; dueNow: number; balanceDueDate: string | null;
   agentCommission: number; agentNetAmount: number;
   cancellationPolicy: CancellationTier[];
+  discountAmount: number; promoCode: string | null; hotelTier: string | null; tcsAmount: number;
+  appliedRules: string[];
 }
 
 function validateRoom(r: PackageRoomSelection, i: number) {
@@ -279,7 +298,59 @@ function validateRoom(r: PackageRoomSelection, i: number) {
   if (r.childrenNoBed > 2 || r.infants > 2) throw new PackageError("ROOM_INVALID", `${n}: at most 2 children without bed and 2 infants`, 400);
 }
 
-export function buildQuote(loaded: LoadedPackage, input: QuoteInput, opts: { agentCommission?: boolean } = {}): Quote {
+// Looks up a promo code (case-insensitive). Validity rules are checked in buildQuote.
+export async function resolvePromo(db: Db, tenantId: string, code: string | null | undefined): Promise<PromoRow | null> {
+  const c = (code ?? "").trim().toUpperCase();
+  if (!c) return null;
+  if (!/^[A-Z0-9_-]{2,40}$/.test(c)) throw new PackageError("PROMO_INVALID", "This promo code is not valid", 400);
+  const [row] = await db.select().from(packagePromoCodes).where(and(eq(packagePromoCodes.tenantId, tenantId), eq(packagePromoCodes.code, c))).limit(1);
+  if (!row) throw new PackageError("PROMO_INVALID", "This promo code is not valid", 400);
+  return row;
+}
+
+// Quote with the promo code looked up first (all routes use this).
+export async function quoteFor(db: Db, tenantId: string, loaded: LoadedPackage, input: QuoteInput, opts: { agentCommission?: boolean } = {}) {
+  const promo = await resolvePromo(db, tenantId, input.promoCode);
+  return buildQuote(loaded, input, { ...opts, promo });
+}
+
+// Dynamic pricing: the best early-bird, any last-minute, low-seat and the largest group rule that apply.
+export function applicableRules(pkg: Pick<LoadedPackage["pkg"], "pricingRules">, ctx: { daysBefore: number; seatsLeft: number | null; pax: number }) {
+  const rules = Array.isArray(pkg.pricingRules) ? pkg.pricingRules : [];
+  const out: { label: string; percent: number }[] = [];
+  const early = rules.filter((r) => r.type === "EARLY_BIRD" && ctx.daysBefore >= r.minDaysBefore).sort((a, b) => a.percent - b.percent)[0];
+  if (early) out.push({ label: `Early-bird (${early.percent}%)`, percent: early.percent });
+  const late = rules.filter((r) => r.type === "LAST_MINUTE" && ctx.daysBefore <= r.maxDaysBefore).sort((a, b) => a.percent - b.percent)[0];
+  if (late) out.push({ label: `Last-minute (${late.percent}%)`, percent: late.percent });
+  if (ctx.seatsLeft !== null) {
+    const low = rules.filter((r) => r.type === "LOW_SEATS" && ctx.seatsLeft! <= r.maxSeatsLeft).sort((a, b) => b.percent - a.percent)[0];
+    if (low) out.push({ label: `High demand (${low.percent > 0 ? "+" : ""}${low.percent}%)`, percent: low.percent });
+  }
+  const group = rules.filter((r) => r.type === "GROUP" && ctx.pax >= r.minPax).sort((a, b) => (b as { minPax: number }).minPax - (a as { minPax: number }).minPax)[0];
+  if (group) out.push({ label: `Group of ${(group as { minPax: number }).minPax}+ (${group.percent}%)`, percent: group.percent });
+  return out.filter((r) => Number.isFinite(r.percent) && r.percent !== 0 && r.percent >= -90 && r.percent <= 200);
+}
+
+export function promoProblem(promo: PromoRow, ctx: { packageId: string; currency: string; pax: number; amount: number; today?: string }) {
+  const today = ctx.today ?? todayIso();
+  if (!promo.isActive) return "This promo code is no longer active";
+  if (promo.validFrom && today < promo.validFrom) return "This promo code is not active yet";
+  if (promo.validTo && today > promo.validTo) return "This promo code has expired";
+  if (promo.maxUses != null && promo.usedCount >= promo.maxUses) return "This promo code has been fully used";
+  if (promo.packageIds?.length && !promo.packageIds.includes(ctx.packageId)) return "This promo code does not apply to this package";
+  if (ctx.pax < promo.minPax) return `This promo code needs at least ${promo.minPax} travellers`;
+  if (num(promo.minAmount) > 0 && ctx.amount < num(promo.minAmount)) return `This promo code needs a booking of at least ${num(promo.minAmount)}`;
+  if (promo.discountType === "FIXED" && promo.currency && promo.currency !== ctx.currency) return `This promo code only works for ${promo.currency} bookings`;
+  return null;
+}
+
+export function costFor(pkg: Pick<LoadedPackage["pkg"], "costs">, currency: string, pax: number) {
+  const c = pkg.costs?.[currency as Currency];
+  if (!c) return 0;
+  return round2(num(c.perPerson) * pax + num(c.perBooking));
+}
+
+export function buildQuote(loaded: LoadedPackage, input: QuoteInput, opts: { agentCommission?: boolean; promo?: PromoRow | null } = {}): Quote {
   const { pkg, departures, prices, addons } = loaded;
   if (pkg.type === "CUSTOM_QUOTE") throw new PackageError("PACKAGE_QUOTE_ONLY", "This package is quoted on request. Send an enquiry instead.", 422);
   const currency = input.currency.toUpperCase() as Currency;
@@ -294,14 +365,14 @@ export function buildQuote(loaded: LoadedPackage, input: QuoteInput, opts: { age
   if (paxCount < pkg.minPax) throw new PackageError("PAX_TOO_FEW", `This package needs at least ${pkg.minPax} travellers`, 400);
   if (paxCount > pkg.maxPax) throw new PackageError("PAX_TOO_MANY", `At most ${pkg.maxPax} travellers per booking. Send an enquiry for larger groups.`, 400);
 
-  let travelDate: string; let returnDate: string; let departureId: string | null = null; let adjust = 0;
+  let travelDate: string; let returnDate: string; let departureId: string | null = null; let adjust = 0; let seatsLeftNow: number | null = null;
   if (pkg.type === "FIXED_DEPARTURE") {
     const dep = departures.find((d) => d.id === input.departureId);
     if (!dep) throw new PackageError("DEPARTURE_REQUIRED", "Choose a departure date", 400);
     const view = departureView(dep, pkg);
     if (view.availability === "CLOSED") throw new PackageError("DEPARTURE_CLOSED", "This departure is no longer open for booking", 409);
     if (view.seatsLeft < paxCount) throw new PackageError("DEPARTURE_SOLD_OUT", view.seatsLeft ? `Only ${view.seatsLeft} seats left on this date` : "This departure is sold out", 409);
-    travelDate = dep.startDate; returnDate = dep.endDate; departureId = dep.id; adjust = num(dep.priceAdjustmentPercent);
+    travelDate = dep.startDate; returnDate = dep.endDate; departureId = dep.id; adjust = num(dep.priceAdjustmentPercent); seatsLeftNow = view.seatsLeft;
   } else {
     const d = input.travelDate ?? "";
     if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) throw new PackageError("TRAVEL_DATE_REQUIRED", "Choose a travel date", 400);
@@ -330,6 +401,25 @@ export function buildQuote(loaded: LoadedPackage, input: QuoteInput, opts: { age
     add(`Infant, ${roomLabel[rt]}`, sum("infants"), num(p.infantPrice));
   }
 
+  // Dynamic pricing rules on the package price (not on add-ons).
+  const baseSum = round2(lines.reduce((s, l) => s + l.amount, 0));
+  const rules = applicableRules(pkg, { daysBefore: daysUntil(travelDate), seatsLeft: seatsLeftNow, pax: paxCount });
+  for (const r of rules) {
+    const amount = round2(baseSum * r.percent / 100);
+    if (amount !== 0) lines.push({ label: r.label, quantity: 1, unitPrice: amount, amount, kind: "ADJUSTMENT" });
+  }
+
+  // Hotel category upgrade (per person, infants free).
+  let hotelTier: string | null = null;
+  if (input.hotelTier) {
+    const tier = (pkg.hotelTiers ?? []).find((t) => t.code === input.hotelTier);
+    if (!tier) throw new PackageError("HOTEL_TIER_INVALID", "That hotel option is not available", 400);
+    const unit = tier.supplements?.[currency];
+    if (unit == null) throw new PackageError("HOTEL_TIER_PRICE_UNAVAILABLE", `${tier.name} is not available in ${currency}`, 422);
+    if (num(unit) !== 0) lines.push({ label: `Hotel upgrade: ${tier.name}`, quantity: paxCount, unitPrice: num(unit), amount: round2(num(unit) * paxCount), kind: "UPGRADE" });
+    hotelTier = tier.code;
+  }
+
   const chosenAddons: Quote["addons"] = [];
   for (const sel of input.addons ?? []) {
     const a = addons.find((x) => x.id === sel.addonId && x.isActive);
@@ -342,10 +432,26 @@ export function buildQuote(loaded: LoadedPackage, input: QuoteInput, opts: { age
     chosenAddons.push({ addonId: a.id, name: a.name, quantity, amount });
   }
 
-  const subtotal = round2(lines.reduce((s, l) => s + l.amount, 0));
+  // Promo code on the pre-tax amount.
+  let discountAmount = 0; let promoCode: string | null = null;
+  const preDiscount = round2(lines.reduce((s, l) => s + l.amount, 0));
+  if (opts.promo) {
+    const problem = promoProblem(opts.promo, { packageId: pkg.id, currency, pax: paxCount, amount: preDiscount });
+    if (problem) throw new PackageError("PROMO_INVALID", problem, 400);
+    const raw = opts.promo.discountType === "PERCENT" ? preDiscount * Math.min(num(opts.promo.value), 100) / 100 : num(opts.promo.value);
+    discountAmount = round2(Math.min(Math.max(raw, 0), preDiscount));
+    promoCode = opts.promo.code;
+    if (discountAmount > 0) lines.push({ label: `Promo ${opts.promo.code}`, quantity: 1, unitPrice: -discountAmount, amount: -discountAmount, kind: "DISCOUNT" });
+  }
+
+  const subtotal = round2(preDiscount - discountAmount);
+  const taxLabel = pkg.taxMode === "GST_INDIA" ? "GST" : pkg.taxMode === "VAT_UAE" ? "VAT" : "Taxes";
   const tax = round2(subtotal * num(pkg.taxPercent) / 100);
-  if (tax > 0) lines.push({ label: `Taxes (${num(pkg.taxPercent)}%)`, quantity: 1, unitPrice: tax, amount: tax, kind: "TAX" });
-  const total = round2(subtotal + tax);
+  if (tax > 0) lines.push({ label: `${taxLabel} (${num(pkg.taxPercent)}%)`, quantity: 1, unitPrice: tax, amount: tax, kind: "TAX" });
+  // India: TCS is collected on overseas tour packages and can be claimed back against income tax.
+  const tcsAmount = pkg.tcsApplicable && currency === "INR" ? round2((subtotal + tax) * num(pkg.tcsPercent) / 100) : 0;
+  if (tcsAmount > 0) lines.push({ label: `TCS (${num(pkg.tcsPercent)}%, claimable in your tax return)`, quantity: 1, unitPrice: tcsAmount, amount: tcsAmount, kind: "TAX" });
+  const total = round2(subtotal + tax + tcsAmount);
   if (!(total > 0)) throw new PackageError("PRICE_UNAVAILABLE", "This package has no price for the selection", 422);
 
   const agentCommission = opts.agentCommission ? round2(subtotal * num(pkg.agentCommissionPercent) / 100) : 0;
@@ -369,6 +475,7 @@ export function buildQuote(loaded: LoadedPackage, input: QuoteInput, opts: { age
     lines, addons: chosenAddons, subtotal, tax, total,
     paymentPlan, depositAmount, dueNow: paymentPlan === "DEPOSIT" ? depositAmount : payable, balanceDueDate,
     agentCommission, agentNetAmount: payable, cancellationPolicy: pkg.cancellationPolicy,
+    discountAmount, promoCode, hotelTier, tcsAmount, appliedRules: rules.map((r) => r.label),
   };
 }
 
@@ -414,10 +521,22 @@ export interface CreateBookingInput {
   partnerApiKeyId?: string | null; externalReference?: string | null;
   returnUrl?: string | null; cancelUrl?: string | null;
   holdMinutes?: number;
+  affiliateCode?: string | null;
+  nationality?: string | null;
+  marketingOptIn?: boolean;
+  consent?: boolean;                       // accepted terms and privacy notice
 }
 
 export async function createPackageBooking(db: Db, input: CreateBookingInput) {
-  const quote = buildQuote(input.loaded, input.quoteInput, { agentCommission: input.channel === "B2B_PORTAL" });
+  const quote = await quoteFor(db, input.tenantId, input.loaded, input.quoteInput, { agentCommission: input.channel === "B2B_PORTAL" });
+  // Affiliate codes that are unknown or switched off are ignored (never block a booking).
+  let affiliateCode: string | null = null;
+  const ref = (input.affiliateCode ?? "").trim().toUpperCase();
+  if (/^[A-Z0-9_-]{2,40}$/.test(ref)) {
+    const [aff] = await db.select({ code: packageAffiliates.code }).from(packageAffiliates)
+      .where(and(eq(packageAffiliates.tenantId, input.tenantId), eq(packageAffiliates.code, ref), eq(packageAffiliates.isActive, true))).limit(1);
+    affiliateCode = aff?.code ?? null;
+  }
   if (input.travellers?.length) {
     const t = quote.travellerCounts;
     const count = (type: string) => input.travellers!.filter((x) => x.type === type).length;
@@ -444,6 +563,10 @@ export async function createPackageBooking(db: Db, input: CreateBookingInput) {
       seatsHeld: quote.departureId ? quote.paxCount : 0,
       holdExpiresAt: new Date(Date.now() + holdMinutes * 60_000),
       returnUrl: input.returnUrl ?? null, cancelUrl: input.cancelUrl ?? null, accessToken: newAccessToken(),
+      promoCode: quote.promoCode, discountAmount: quote.discountAmount.toFixed(2), hotelTier: quote.hotelTier,
+      tcsAmount: quote.tcsAmount.toFixed(2), costAmount: costFor(input.loaded.pkg, quote.currency, quote.paxCount).toFixed(2),
+      affiliateCode, nationality: input.nationality?.toUpperCase().slice(0, 2) ?? null,
+      marketingOptIn: input.marketingOptIn ?? false, consentAt: input.consent ? new Date() : null,
     }).returning();
     return { booking, quote };
   } catch (err) {
@@ -478,13 +601,23 @@ export function bookingView(b: PackageBookingRow, opts: { includeTravellers?: bo
     currency: b.currency, totalAmount: num(b.totalAmount), depositAmount: num(b.depositAmount), paidAmount: num(b.paidAmount),
     agentCommission: num(b.agentCommission), payableAmount: payableTotal(b), outstandingAmount: outstanding(b),
     refundAmount: num(b.refundAmount), balanceDueDate: b.balanceDueDate, nextPayment: due,
+    promoCode: b.promoCode, discountAmount: num(b.discountAmount), hotelTier: b.hotelTier, tcsAmount: num(b.tcsAmount), nationality: b.nationality,
     holdExpiresAt: b.status === "HELD" ? b.holdExpiresAt : null,
     contact: { name: b.contactName, email: b.contactEmail, phone: b.contactPhone },
     specialRequests: b.specialRequests,
     ...(opts.includeTravellers ? { travellers: b.travellers } : {}),
-    ...(opts.includeInternal ? { internalNotes: b.internalNotes, agentId: b.agentId, userId: b.userId, partnerApiKeyId: b.partnerApiKeyId, seatsHeld: b.seatsHeld } : {}),
+    ...(opts.includeInternal ? {
+      internalNotes: b.internalNotes, agentId: b.agentId, userId: b.userId, partnerApiKeyId: b.partnerApiKeyId, seatsHeld: b.seatsHeld,
+      costAmount: num(b.costAmount), affiliateCode: b.affiliateCode, marketingOptIn: b.marketingOptIn, consentAt: b.consentAt,
+      // Margin = what Tripcod keeps before tax: selling price − tax/TCS − agent commission − supplier cost.
+      margin: num(b.costAmount) > 0 ? round2(num(b.totalAmount) - num(b.tcsAmount) - priceTax(b) - num(b.agentCommission) - num(b.costAmount)) : null,
+    } : {}),
     cancelledAt: b.cancelledAt, cancelReason: b.cancelReason, confirmedAt: b.confirmedAt, createdAt: b.createdAt, updatedAt: b.updatedAt,
   };
+}
+
+function priceTax(b: PackageBookingRow) {
+  return round2((b.priceLines ?? []).filter((l) => l.kind === "TAX" && !l.label.startsWith("TCS")).reduce((s, l) => s + l.amount, 0));
 }
 
 export function customerBookingUrl(b: Pick<PackageBookingRow, "reference" | "accessToken">) {
@@ -599,10 +732,15 @@ export async function applyPackagePayment(env: Env, db: Db, paymentId: string, g
     }
   }
 
+  if (firstConfirm && b.promoCode) {
+    await db.update(packagePromoCodes).set({ usedCount: sql`${packagePromoCodes.usedCount} + 1` })
+      .where(and(eq(packagePromoCodes.tenantId, b.tenantId), eq(packagePromoCodes.code, b.promoCode))).catch(() => {});
+  }
   const ev = firstConfirm ? "package.booking.confirmed" : "package.payment.succeeded";
   await Promise.allSettled([
     emailPaymentReceived(env, db, b, num(pay.amount), firstConfirm),
     dispatchPartnerEvent(env, db, b, ev, { paymentId: pay.id, amount: num(pay.amount), currency: pay.currency, kind: pay.kind }),
+    opsHooks.onBookingPaid(env, db, b, { firstConfirm, amount: num(pay.amount), kind: pay.kind }),
   ]);
   return { applied: true as const, booking: b };
 }
@@ -658,6 +796,7 @@ export async function cancelPackageBooking(env: Env, db: Db, b: PackageBookingRo
   await Promise.allSettled([
     b.status === "CONFIRMED" ? emailCancelled(env, db, row) : Promise.resolve(),
     dispatchPartnerEvent(env, db, row, "package.booking.cancelled", { refundAmount }),
+    opsHooks.onBookingCancelled(env, db, row, { previousStatus: b.status }),
   ]);
   return { booking: row, refundAmount, refundPercent: auto.refundPercent };
 }
@@ -768,5 +907,7 @@ export async function sweepPackages(env: Env, db: Db) {
   const done = await db.update(packageBookings).set({ status: "COMPLETED", updatedAt: new Date() })
     .where(and(eq(packageBookings.status, "CONFIRMED"), eq(packageBookings.paymentStatus, "PAID"), sql`${packageBookings.returnDate} < current_date`))
     .returning({ id: packageBookings.id });
-  return { reminded, completed: done.length };
+  const extras = await opsHooks.sweep(env, db).catch((e) => { console.error("[packages] ops sweep", e); return null; });
+  const ai = await aiHooks.sweep(env, db).catch((e) => { console.error("[packages] ai sweep", e); return null; });
+  return { reminded, completed: done.length, extras, ai };
 }

@@ -33,7 +33,16 @@ export interface PackageTraveller {
   type: "ADULT" | "CHILD" | "INFANT"; title?: string; firstName: string; lastName: string;
   dob?: string; gender?: "M" | "F"; nationality?: string; passportNumber?: string; passportExpiry?: string;
 }
-export interface PackageQuoteLine { label: string; quantity: number; unitPrice: number; amount: number; kind: "BASE" | "ADDON" | "TAX" | "DISCOUNT" }
+export interface PackageQuoteLine { label: string; quantity: number; unitPrice: number; amount: number; kind: "BASE" | "ADDON" | "UPGRADE" | "TAX" | "DISCOUNT" | "ADJUSTMENT" }
+export type PricingRule =
+  | { type: "EARLY_BIRD"; minDaysBefore: number; percent: number }    // percent < 0 = discount
+  | { type: "LAST_MINUTE"; maxDaysBefore: number; percent: number }
+  | { type: "LOW_SEATS"; maxSeatsLeft: number; percent: number }      // usually > 0 (surge)
+  | { type: "GROUP"; minPax: number; percent: number };
+export interface HotelTier { code: string; name: string; description?: string; supplements: Partial<Record<"INR" | "AED" | "USD", number>> }   // per person
+export interface PackageCosts { perPerson?: number; perBooking?: number }
+export interface VisaRule { nationalities: string[]; requirement: "VISA_FREE" | "VISA_ON_ARRIVAL" | "E_VISA" | "VISA_REQUIRED"; note?: string; includedInPackage?: boolean }
+export interface AiReviewSummary { text: string; pros: string[]; cons: string[]; updatedAt: string; reviewCount: number }
 
 export const tourPackages = pgTable("tour_packages", {
   id:        text("id").primaryKey().default(sql`gen_random_uuid()`),
@@ -84,6 +93,23 @@ export const tourPackages = pgTable("tour_packages", {
   seoTitle:       text("seo_title"),
   seoDescription: text("seo_description"),
   translations:   jsonb("translations").$type<Record<string, PackageTranslation>>().notNull().default(sql`'{}'::jsonb`),
+
+  // Selling rules
+  pricingRules:  jsonb("pricing_rules").$type<PricingRule[]>().notNull().default(sql`'[]'::jsonb`),
+  hotelTiers:    jsonb("hotel_tiers").$type<HotelTier[]>().notNull().default(sql`'[]'::jsonb`),
+  costs:         jsonb("costs").$type<Partial<Record<"INR" | "AED" | "USD", PackageCosts>>>().notNull().default(sql`'{}'::jsonb`),   // supplier cost, for margin
+  taxMode:       text("tax_mode").$type<"NONE" | "GST_INDIA" | "VAT_UAE">().notNull().default("NONE"),
+  tcsApplicable: boolean("tcs_applicable").notNull().default(false),   // India: TCS on overseas tour packages (INR bookings)
+  tcsPercent:    decimal("tcs_percent", { precision: 5, scale: 2 }).notNull().default("5"),
+  visaRules:     jsonb("visa_rules").$type<VisaRule[]>().notNull().default(sql`'[]'::jsonb`),
+  visaDefaultNote: text("visa_default_note"),
+  minGroupSize:  integer("min_group_size").notNull().default(0),        // staff alert when a departure is below this
+  alertDaysBefore: integer("alert_days_before").notNull().default(21),
+
+  // Cloudflare AI
+  aiReviewSummary: jsonb("ai_review_summary").$type<AiReviewSummary | null>(),
+  embedding:       jsonb("embedding").$type<number[] | null>(),
+  embeddingUpdatedAt: timestamp("embedding_updated_at", { withTimezone: true }),
 
   viewCount:    integer("view_count").notNull().default(0),
   createdById:  text("created_by_id").references(() => users.id),
@@ -198,6 +224,22 @@ export const packageBookings = pgTable("package_bookings", {
   cancelUrl:     text("cancel_url"),
   accessToken:   text("access_token").notNull(),               // lets the customer open their booking page without login
 
+  promoCode:      text("promo_code"),
+  discountAmount: decimal("discount_amount", { precision: 14, scale: 2 }).notNull().default("0"),
+  hotelTier:      text("hotel_tier"),
+  costAmount:     decimal("cost_amount", { precision: 14, scale: 2 }).notNull().default("0"),    // supplier cost snapshot
+  tcsAmount:      decimal("tcs_amount", { precision: 14, scale: 2 }).notNull().default("0"),
+  affiliateCode:  text("affiliate_code"),
+  nationality:    text("nationality"),
+  marketingOptIn: boolean("marketing_opt_in").notNull().default(false),
+  consentAt:      timestamp("consent_at", { withTimezone: true }),
+  documentsSentAt:      timestamp("documents_sent_at", { withTimezone: true }),
+  tripReminderSentAt:   timestamp("trip_reminder_sent_at", { withTimezone: true }),
+  reviewRequestSentAt:  timestamp("review_request_sent_at", { withTimezone: true }),
+  abandonedEmailSentAt: timestamp("abandoned_email_sent_at", { withTimezone: true }),
+  cashbackCreditedAt:   timestamp("cashback_credited_at", { withTimezone: true }),
+  anonymizedAt:         timestamp("anonymized_at", { withTimezone: true }),
+
   cancelledAt:   timestamp("cancelled_at", { withTimezone: true }),
   cancelReason:  text("cancel_reason"),
   confirmedAt:   timestamp("confirmed_at", { withTimezone: true }),
@@ -246,6 +288,11 @@ export const packageEnquiries = pgTable("package_enquiries", {
   status:      text("status").$type<"NEW" | "CONTACTED" | "QUOTED" | "WON" | "LOST">().notNull().default("NEW"),
   assignedToId: text("assigned_to_id").references(() => users.id),
   notes:       text("notes"),
+  aiScore:      integer("ai_score"),                 // 0–100 lead score
+  aiBudgetBand: text("ai_budget_band"),             // LOW | MID | HIGH | LUXURY
+  aiSummary:    text("ai_summary"),
+  aiReplyDraft: text("ai_reply_draft"),
+  aiTags:       jsonb("ai_tags").$type<string[]>(),
   createdAt:   timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt:   timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 }, (t) => ({
@@ -262,7 +309,75 @@ export const packageReviews = pgTable("package_reviews", {
   title:       text("title"),
   body:        text("body").notNull(),
   status:      text("status").$type<"PENDING" | "APPROVED" | "REJECTED">().notNull().default("PENDING"),
+  verified:    boolean("verified").notNull().default(false),    // written by a customer with a booking
+  sentiment:   text("sentiment").$type<"POSITIVE" | "NEUTRAL" | "NEGATIVE" | null>(),
+  flagged:     boolean("flagged").notNull().default(false),     // needs staff attention
   createdAt:   timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 }, (t) => ({
   pkgIdx: index("package_reviews_pkg_idx").on(t.packageId, t.status),
+}));
+
+export const packagePromoCodes = pgTable("package_promo_codes", {
+  id:           text("id").primaryKey().default(sql`gen_random_uuid()`),
+  tenantId:     text("tenant_id").notNull().references(() => tenants.id, { onDelete: "cascade" }),
+  code:         text("code").notNull(),                       // stored upper-case
+  description:  text("description"),
+  discountType: text("discount_type").$type<"PERCENT" | "FIXED">().notNull().default("PERCENT"),
+  value:        decimal("value", { precision: 14, scale: 2 }).notNull(),
+  currency:     currencyEnum("currency"),                     // FIXED codes only
+  minPax:       integer("min_pax").notNull().default(1),
+  minAmount:    decimal("min_amount", { precision: 14, scale: 2 }).notNull().default("0"),
+  packageIds:   jsonb("package_ids").$type<string[]>().notNull().default(sql`'[]'::jsonb`),   // empty = every package
+  validFrom:    date("valid_from"),
+  validTo:      date("valid_to"),
+  maxUses:      integer("max_uses"),
+  usedCount:    integer("used_count").notNull().default(0),
+  isActive:     boolean("is_active").notNull().default(true),
+  createdAt:    timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, (t) => ({
+  codeIdx: uniqueIndex("package_promo_codes_tenant_code_idx").on(t.tenantId, t.code),
+}));
+
+export const packageWaitlist = pgTable("package_waitlist", {
+  id:          text("id").primaryKey().default(sql`gen_random_uuid()`),
+  tenantId:    text("tenant_id").notNull().references(() => tenants.id, { onDelete: "cascade" }),
+  packageId:   text("package_id").notNull().references(() => tourPackages.id, { onDelete: "cascade" }),
+  departureId: text("departure_id").references(() => packageDepartures.id, { onDelete: "cascade" }),
+  name:        text("name").notNull(),
+  email:       text("email").notNull(),
+  phone:       text("phone"),
+  pax:         integer("pax").notNull().default(1),
+  status:      text("status").$type<"WAITING" | "NOTIFIED" | "CONVERTED" | "CANCELLED">().notNull().default("WAITING"),
+  notifiedAt:  timestamp("notified_at", { withTimezone: true }),
+  createdAt:   timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, (t) => ({
+  depIdx: index("package_waitlist_departure_idx").on(t.departureId, t.status, t.createdAt),
+}));
+
+export const packageAffiliates = pgTable("package_affiliates", {
+  id:          text("id").primaryKey().default(sql`gen_random_uuid()`),
+  tenantId:    text("tenant_id").notNull().references(() => tenants.id, { onDelete: "cascade" }),
+  code:        text("code").notNull(),                        // stored upper-case, used as ?ref=CODE
+  name:        text("name").notNull(),
+  email:       text("email"),
+  commissionPercent: decimal("commission_percent", { precision: 5, scale: 2 }).notNull().default("0"),
+  isActive:    boolean("is_active").notNull().default(true),
+  createdAt:   timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, (t) => ({
+  codeIdx: uniqueIndex("package_affiliates_tenant_code_idx").on(t.tenantId, t.code),
+}));
+
+// Funnel events for reports (views, quotes, bookings, chat). Kept small: no personal data.
+export const packageEvents = pgTable("package_events", {
+  id:          text("id").primaryKey().default(sql`gen_random_uuid()`),
+  tenantId:    text("tenant_id").notNull().references(() => tenants.id, { onDelete: "cascade" }),
+  packageId:   text("package_id"),
+  type:        text("type").$type<"VIEW" | "QUOTE" | "BOOK_START" | "BOOKED" | "ENQUIRY" | "CHAT" | "SEARCH" | "AI_SEARCH">().notNull(),
+  sessionId:   text("session_id"),
+  affiliateCode: text("affiliate_code"),
+  meta:        jsonb("meta").$type<Record<string, unknown>>(),
+  createdAt:   timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, (t) => ({
+  tenantIdx: index("package_events_tenant_idx").on(t.tenantId, t.createdAt),
+  pkgIdx:    index("package_events_pkg_idx").on(t.packageId, t.type),
 }));
