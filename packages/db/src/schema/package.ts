@@ -1,6 +1,6 @@
 // Tour / holiday packages: catalogue, itinerary, departures (seat inventory),
 // per-currency pricing, add-ons, bookings, payments, enquiries and reviews.
-// Migration: drizzle/migrations/0012_tour_packages.sql (idempotent).
+// Migration: drizzle/migrations/0013_tour_packages.sql (idempotent).
 
 import {
   pgTable, text, integer, boolean, decimal, timestamp, jsonb, date, index, uniqueIndex,
