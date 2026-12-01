@@ -584,7 +584,7 @@ packageOpsAdminRoutes.get("/funnel", async (c) => {
       return { code, views: n("VIEW"), quotes: n("QUOTE"), bookStarts: n("BOOK_START"), booked: n("BOOKED"), conversion: pct(n("BOOKED"), n("VIEW")) };
     }),
     margin: { byPackage: [...byPkg.values()].map(margin), byDeparture: [...byDep.values()].map(margin) },
-    note: "Margin is shown only where a supplier cost is set on the package (Pricing tab → supplier costs).",
+    note: "Margin is shown only where a supplier cost is set on the package (Selling rules tab → supplier costs).",
   });
 });
 

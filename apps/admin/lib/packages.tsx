@@ -113,3 +113,54 @@ export function Notice({ error, ok }: { error?: string; ok?: string }) {
 export function copy(text: string) {
   try { void navigator.clipboard.writeText(text); } catch {}
 }
+
+async function authedFetch(path: string, init: RequestInit = {}) {
+  const token = getAuthToken();
+  const res = await fetch(`${API}${path}`, {
+    ...init,
+    headers: { "x-tenant-slug": TENANT, ...(token ? { Authorization: `Bearer ${token}` } : {}), ...(init.headers ?? {}) },
+  });
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({}));
+    throw new ApiError(errorText(data, res.status), res.status, data);
+  }
+  return res;
+}
+
+// Opens an authenticated HTML document (voucher, invoice…) in a new tab.
+// The tab is opened first, synchronously, so popup blockers allow it.
+export async function openAuthedDocument(path: string) {
+  const w = window.open("", "_blank");
+  try {
+    const res = await authedFetch(path);
+    const url = URL.createObjectURL(new Blob([await res.text()], { type: "text/html" }));
+    if (w) w.location.href = url; else window.open(url, "_blank");
+    setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  } catch (e) {
+    w?.close();
+    throw e;
+  }
+}
+
+// Downloads an authenticated file (CSV exports).
+export async function downloadAuthed(path: string, fallbackName: string) {
+  const res = await authedFetch(path);
+  const name = /filename="([^"]+)"/.exec(res.headers.get("content-disposition") ?? "")?.[1] ?? fallbackName;
+  const url = URL.createObjectURL(await res.blob());
+  const a = document.createElement("a");
+  a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10_000);
+}
+
+// Multipart POST returning JSON (AI brochure draft).
+export async function postForm<T = any>(path: string, form: FormData): Promise<T> {
+  const res = await authedFetch(path, { method: "POST", body: form });
+  return res.json() as Promise<T>;
+}
+
+export interface AiStatus { available: boolean; gateway: boolean; turnstile: boolean }
+export const AI_LANGS = [
+  { code: "ar", name: "Arabic (العربية)", rtl: true }, { code: "ml", name: "Malayalam (മലയാളം)" }, { code: "hi", name: "Hindi (हिन्दी)" },
+  { code: "ru", name: "Russian (Русский)" }, { code: "fr", name: "French (Français)" },
+] as const;
+export type AiLang = (typeof AI_LANGS)[number]["code"];
