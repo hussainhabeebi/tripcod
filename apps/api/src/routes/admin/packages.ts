@@ -17,7 +17,7 @@ import {
 import type { Env, Variables } from "../../types.js";
 import { audit } from "../../lib/agent-program.js";
 import {
-  PackageError, applyPackagePayment, bookingView, cancelPackageBooking, createPackageBooking, createPackagePaymentLink,
+  PackageError, applyPackagePayment, bookingView, buildQuote, cancelPackageBooking, createPackageBooking, createPackagePaymentLink,
   customerBookingUrl, expireHolds, fromPrice, loadPackage, nextPaymentDue, refundFor, round2, seatsLeft, slugify, addDays, CURRENCIES,
 } from "../../lib/packages.js";
 import { contactSchema, packageErrorResponse, quoteSchema, travellerSchema } from "../packages.js";
@@ -398,6 +398,15 @@ packageBookingsAdminRoutes.get("/", async (c) => {
   return c.json({ bookings: rows.map((b) => bookingView(b, { includeInternal: true })) });
 });
 
+// Exact price for the offline booking form (same rules as the website).
+packageBookingsAdminRoutes.post("/quote", zValidator("json", quoteSchema.extend({ packageId: z.string(), currency: z.enum(CURRENCIES) })), async (c) => {
+  try {
+    const body = c.req.valid("json");
+    const loaded = await loadPackage(c.get("db"), c.get("tenantId"), body.packageId, "ADMIN");
+    return c.json(buildQuote(loaded, body));
+  } catch (err) { return packageErrorResponse(c, err); }
+});
+
 packageBookingsAdminRoutes.post("/offline", zValidator("json", quoteSchema.extend({
   packageId: z.string(), currency: z.enum(CURRENCIES),
   contact: contactSchema, travellers: z.array(travellerSchema).max(40).optional(), specialRequests: z.string().max(1000).optional(),
@@ -416,7 +425,7 @@ packageBookingsAdminRoutes.post("/offline", zValidator("json", quoteSchema.exten
     let final = booking;
     if (body.payment && body.payment.amount > 0) {
       const [pay] = await db.insert(packagePayments).values({
-        packageBookingId: booking.id, gateway: "MANUAL", kind: "FULL", amount: body.payment.amount.toFixed(2), currency: booking.currency,
+        packageBookingId: booking.id, gateway: "MANUAL", kind: nextPaymentDue(booking)?.kind ?? "FULL", amount: body.payment.amount.toFixed(2), currency: booking.currency,
         status: "PENDING", note: body.payment.note ?? "Recorded with offline booking", performedById: c.get("userId") ?? null,
       }).returning({ id: packagePayments.id });
       const r = await applyPackagePayment(c.env, db, pay.id, null);
