@@ -88,10 +88,16 @@ new_sqlite_classes = ["TenantRateLimiter"]
 # "17 */4": fare alerts + exchange rates; "*/15": hotel hold expiry checks (see src/index.ts).
 crons = ["17 */4 * * *", "*/15 * * * *"]
 
+# Workers AI (package search, trip planner, translations, review summaries, enquiry triage).
+# Calls go through AI Gateway when AI_GATEWAY_ID is set (cache, rate limits, logs, spend caps).
+[ai]
+binding = "AI"
+
 # ── Environment Variables (non-secret) ───────────────────────────
 [vars]
 ENVIRONMENT          = "production"
 PLATFORM_TENANT_SLUG = "tripcod"
+# AI_GATEWAY_ID = "tripcod"   # create in Cloudflare → AI → AI Gateway, then uncomment
 
 # ── Secrets (set via `wrangler secret put <NAME>`) ────────────────
 # DATABASE_URL, JWT_SECRET, RIYA_API_KEY, RIYA_API_SECRET, RIYA_API_BASE_URL,

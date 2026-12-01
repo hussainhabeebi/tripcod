@@ -20,9 +20,11 @@ import { and, eq, sql } from "drizzle-orm";
 import { packageBookings, packageEnquiries, packageReviews, tourPackages } from "@tripcod/db/schema";
 import type { Env, Variables } from "../types.js";
 import {
-  PackageError, approvedReviews, bookingView, buildQuote, createPackageBooking, createPackagePaymentLink,
+  PackageError, approvedReviews, bookingView, quoteFor, createPackageBooking, createPackagePaymentLink,
   detailView, loadPackage, searchPackages, CURRENCIES,
 } from "../lib/packages.js";
+import { aiHooks } from "../lib/package-ai-hooks.js";
+import { verifyTurnstile } from "../lib/cf-ai.js";
 import { optionalCustomerId } from "../lib/optional-customer.js";
 
 type Ctx = Context<{ Bindings: Env; Variables: Variables }>;
@@ -46,6 +48,8 @@ export const quoteSchema = z.object({
   rooms: z.array(roomSchema).min(1).max(10),
   addons: z.array(z.object({ addonId: z.string().max(64), quantity: z.number().int().min(1).max(20).optional() })).max(20).optional(),
   paymentPlan: z.enum(["FULL", "DEPOSIT"]).optional(),
+  promoCode: z.string().trim().max(40).optional().nullable(),
+  hotelTier: z.string().trim().max(40).optional().nullable(),
 });
 
 export const travellerSchema = z.object({
@@ -75,7 +79,19 @@ export const enquirySchema = z.object({
   children: z.number().int().min(0).max(100).default(0),
   budget: z.string().max(80).optional(),
   message: z.string().max(2000).optional(),
+  turnstileToken: z.string().max(2048).optional(),
 });
+
+// Turnstile (when TURNSTILE_SECRET_KEY is set) on public forms that create records.
+export async function requireHuman(c: Ctx, token: string | undefined) {
+  const ok = await verifyTurnstile(c.env, token, c.req.header("cf-connecting-ip"));
+  if (!ok) throw new PackageError("HUMAN_CHECK_FAILED", "Please complete the security check and try again", 403);
+}
+
+// Runs a hook after the response without delaying it.
+export function background(c: Ctx, p: Promise<unknown>) {
+  try { c.executionCtx.waitUntil(p.catch((e) => console.error("[packages] background", e))); } catch { void p.catch(() => {}); }
+}
 
 export function packageErrorResponse(c: Ctx, err: unknown) {
   if (err instanceof PackageError) return c.json({ error: err.message, code: err.code }, err.status);
@@ -157,16 +173,18 @@ packagePublicRoutes.post("/bookings/:reference/review", zValidator("json", z.obj
     if (!["CONFIRMED", "COMPLETED"].includes(b.status)) throw new PackageError("REVIEW_NOT_ALLOWED", "You can review a holiday once it is booked", 403);
     const [existing] = await c.get("db").select({ id: packageReviews.id }).from(packageReviews).where(eq(packageReviews.packageBookingId, b.id)).limit(1);
     if (existing) throw new PackageError("REVIEW_EXISTS", "You have already reviewed this holiday", 409);
-    await c.get("db").insert(packageReviews).values({
+    const [review] = await c.get("db").insert(packageReviews).values({
       tenantId: b.tenantId, packageId: b.packageId, packageBookingId: b.id, authorName: b.contactName.split(" ")[0] ?? b.contactName,
-      rating: body.rating, title: body.title ?? null, body: body.body, status: "PENDING",
-    });
+      rating: body.rating, title: body.title ?? null, body: body.body, status: "PENDING", verified: true,
+    }).returning({ id: packageReviews.id });
+    background(c, aiHooks.onReviewCreated(c.env, c.get("db"), review.id));
     return c.json({ ok: true, message: "Thank you! Your review will appear once our team has checked it." }, 201);
   } catch (err) { return packageErrorResponse(c, err); }
 });
 
 packagePublicRoutes.post("/enquiries", zValidator("json", enquirySchema.extend({ packageId: z.string().max(64).optional() })), async (c) => {
-  const body = c.req.valid("json");
+  const { turnstileToken, ...body } = c.req.valid("json");
+  try { await requireHuman(c, turnstileToken); } catch (err) { return packageErrorResponse(c, err); }
   let packageId: string | null = null;
   if (body.packageId) {
     const [p] = await c.get("db").select({ id: tourPackages.id }).from(tourPackages)
@@ -174,6 +192,7 @@ packagePublicRoutes.post("/enquiries", zValidator("json", enquirySchema.extend({
     packageId = p?.id ?? null;
   }
   const [row] = await c.get("db").insert(packageEnquiries).values({ ...body, packageId, tenantId: c.get("tenantId"), source: "WEB" }).returning({ id: packageEnquiries.id });
+  background(c, aiHooks.onEnquiryCreated(c.env, c.get("db"), row.id));
   return c.json({ ok: true, enquiryId: row.id, message: "Thanks! Our holiday team will contact you within one working day." }, 201);
 });
 
@@ -193,7 +212,7 @@ packagePublicRoutes.post("/:slug/quote", zValidator("json", quoteSchema), async 
   try {
     const body = c.req.valid("json");
     const loaded = await loadPackage(c.get("db"), c.get("tenantId"), c.req.param("slug"), "B2C");
-    const { agentCommission: _a, agentNetAmount: _n, ...quote } = buildQuote(loaded, { ...body, currency: currencyOf(c, body.currency) });
+    const { agentCommission: _a, agentNetAmount: _n, ...quote } = await quoteFor(c.get("db"), c.get("tenantId"), loaded, { ...body, currency: currencyOf(c, body.currency) });
     return c.json(quote);
   } catch (err) { return packageErrorResponse(c, err); }
 });
@@ -202,18 +221,25 @@ const bookSchema = quoteSchema.extend({
   contact: contactSchema,
   travellers: z.array(travellerSchema).max(40).optional(),
   specialRequests: z.string().max(1000).optional(),
+  nationality: z.string().length(2).optional(),
+  affiliateCode: z.string().max(40).optional(),
+  marketingOptIn: z.boolean().optional(),
+  consent: z.literal(true, { errorMap: () => ({ message: "Please accept the booking terms and privacy notice" }) }),
+  turnstileToken: z.string().max(2048).optional(),
 });
 
 packagePublicRoutes.post("/:slug/book", zValidator("json", bookSchema), async (c) => {
   try {
     const body = c.req.valid("json");
     const db = c.get("db");
+    await requireHuman(c, body.turnstileToken);
     const loaded = await loadPackage(db, c.get("tenantId"), c.req.param("slug"), "B2C");
     const { booking } = await createPackageBooking(db, {
       tenantId: c.get("tenantId"), loaded, channel: "B2C_WEB",
       quoteInput: { ...body, currency: currencyOf(c, body.currency) },
       contact: body.contact, travellers: body.travellers, specialRequests: body.specialRequests,
       userId: await optionalCustomerId(c),
+      nationality: body.nationality, affiliateCode: body.affiliateCode, marketingOptIn: body.marketingOptIn, consent: body.consent,
     });
     let payment: Awaited<ReturnType<typeof createPackagePaymentLink>> | null = null;
     let paymentError: string | null = null;
@@ -231,8 +257,10 @@ packagePublicRoutes.post("/:slug/book", zValidator("json", bookSchema), async (c
 packagePublicRoutes.post("/:slug/enquire", zValidator("json", enquirySchema), async (c) => {
   try {
     const loaded = await loadPackage(c.get("db"), c.get("tenantId"), c.req.param("slug"), "B2C");
-    const body = c.req.valid("json");
+    const { turnstileToken, ...body } = c.req.valid("json");
+    await requireHuman(c, turnstileToken);
     const [row] = await c.get("db").insert(packageEnquiries).values({ ...body, packageId: loaded.pkg.id, tenantId: c.get("tenantId"), source: "WEB" }).returning({ id: packageEnquiries.id });
+    background(c, aiHooks.onEnquiryCreated(c.env, c.get("db"), row.id));
     return c.json({ ok: true, enquiryId: row.id, message: "Thanks! Our holiday team will contact you within one working day." }, 201);
   } catch (err) { return packageErrorResponse(c, err); }
 });
