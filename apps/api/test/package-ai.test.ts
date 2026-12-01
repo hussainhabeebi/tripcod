@@ -84,7 +84,7 @@ test("brochure drafts are cleaned into safe shapes", () => {
   assert.equal(d.category, "ADVENTURE");
   assert.deepEqual(d.countryCodes, ["GE"]);
   assert.equal(d.nights, 6);
-  assert.equal(d.days, 2);                      // from the itinerary length when missing
+  assert.equal(d.days, 7);                      // nights + 1 when days are missing
   assert.deepEqual(d.highlights, ["Kazbegi"]);
   assert.deepEqual(d.cancellationPolicy, [{ daysBefore: 30, refundPercent: 90 }]);
   assert.deepEqual(d.itinerary[0].meals, ["B", "D"]);
