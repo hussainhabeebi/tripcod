@@ -4,19 +4,24 @@ import { loadPackageDetail } from "./data";
 import Gallery from "./Gallery";
 import BookingCard from "./BookingCard";
 import EnquiryForm from "../EnquiryForm";
-import { MEAL_LABEL, formatMoney, titleCase, type PackageDetail } from "../lib";
+import LangSwitcher from "../LangSwitcher";
+import { PackageRecommendations } from "../Recommendations";
+import { PackageTracker, VisaCheck } from "./PackageExtras";
+import { MEAL_LABEL, formatMoney, holidayAlternates, isLang, langDir, titleCase, withLang, type PackageDetail } from "../lib";
 
-type Props = { params: Promise<{ slug: string }> };
+type Props = { params: Promise<{ slug: string }>; searchParams: Promise<{ lang?: string }> };
 
-export async function generateMetadata({ params }: Props): Promise<Metadata> {
+export async function generateMetadata({ params, searchParams }: Props): Promise<Metadata> {
   const { slug } = await params;
-  const pkg = await loadPackageDetail(slug).catch(() => null);
+  const { lang: rawLang } = await searchParams;
+  const lang = isLang(rawLang) ? rawLang : "en";
+  const pkg = await loadPackageDetail(slug, lang).catch(() => null);
   if (!pkg) return { title: "Holiday not found — Tripcod" };
   const title = pkg.seoTitle || `${pkg.title} — ${pkg.nights} nights | Tripcod Holidays`;
   const description = pkg.seoDescription || pkg.subtitle || pkg.overview?.slice(0, 160) || `${pkg.nights}-night holiday in ${pkg.destinations.join(", ")}`;
   return {
     title, description,
-    alternates: { canonical: `https://tripcod.com/holidays/${pkg.slug}` },
+    alternates: holidayAlternates(`/holidays/${pkg.slug}`, lang),
     openGraph: { title, description, type: "website", url: `https://tripcod.com/holidays/${pkg.slug}`, images: pkg.heroImage ? [{ url: pkg.heroImage }] : undefined },
   };
 }
@@ -52,9 +57,11 @@ function Stars({ n }: { n: number }) {
   return <span className="hol-stars" aria-label={`${n} out of 5 stars`}>{"★".repeat(n)}<span aria-hidden="true">{"★".repeat(Math.max(0, 5 - n))}</span></span>;
 }
 
-export default async function PackagePage({ params }: Props) {
+export default async function PackagePage({ params, searchParams }: Props) {
   const { slug } = await params;
-  const pkg = await loadPackageDetail(slug);
+  const { lang: rawLang } = await searchParams;
+  const lang = isLang(rawLang) ? rawLang : "en";
+  const pkg = await loadPackageDetail(slug, lang);
   if (!pkg) notFound();
   const images = [pkg.heroImage, ...pkg.gallery].filter((x): x is string => Boolean(x));
   const tiers = [...pkg.cancellationPolicy].sort((a, b) => b.daysBefore - a.daysBefore);
@@ -68,10 +75,12 @@ export default async function PackagePage({ params }: Props) {
   ];
 
   return (
-    <main className="tc-page hol-page hol-detail">
+    <main className="tc-page hol-page hol-detail" dir={langDir(lang)} lang={lang}>
       <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: jsonLd(pkg) }} />
+      <PackageTracker slug={pkg.slug} id={pkg.id} title={pkg.title} price={pkg.fromPrice} currency={pkg.currency} />
       <div className="home-shell hol-shell">
-        <nav className="hol-crumbs" aria-label="Breadcrumb"><a href="/holidays">Holidays</a><span aria-hidden="true">›</span><span aria-current="page">{pkg.title}</span></nav>
+        <div className="hol-topbar"><LangSwitcher /></div>
+        <nav className="hol-crumbs" aria-label="Breadcrumb"><a href={withLang("/holidays", lang)}>Holidays</a><span aria-hidden="true">›</span><span aria-current="page">{pkg.title}</span></nav>
         <header className="hol-detail-head">
           <div>
             <div className="section-kicker">{titleCase(pkg.category)} · {pkg.nights}N / {pkg.days}D</div>
@@ -84,6 +93,10 @@ export default async function PackagePage({ params }: Props) {
         </header>
 
         <Gallery images={images} title={pkg.title} transitionName={`hol-img-${pkg.id}`} />
+
+        {(pkg.offers?.length ?? 0) > 0 && (
+          <ul className="hol-offers" aria-label="Offers">{pkg.offers!.map((o) => <li key={o}><span aria-hidden="true">🏷️</span> {o}</li>)}</ul>
+        )}
 
         <div className="hol-detail-layout">
           <div className="hol-detail-main">
@@ -124,6 +137,18 @@ export default async function PackagePage({ params }: Props) {
               </section>
             )}
 
+            {(pkg.hotelTiers?.length ?? 0) > 0 && (
+              <section className="hol-block" aria-labelledby="ht"><h2 id="ht">Hotel options</h2>
+                <ul className="hol-tier-list">
+                  <li><strong>Standard</strong><span>Hotels as listed in the itinerary</span><em>Included</em></li>
+                  {pkg.hotelTiers!.map((t) => (
+                    <li key={t.code}><strong>{t.name}</strong><span>{t.description ?? ""}</span><em>+{formatMoney(t.supplementPerPerson, pkg.currency)} per person</em></li>
+                  ))}
+                </ul>
+                <p className="hol-fine">Choose your hotel category when you book.</p>
+              </section>
+            )}
+
             {(pkg.inclusions.length > 0 || pkg.exclusions.length > 0) && (
               <section className="hol-block hol-inex" aria-labelledby="inc"><h2 id="inc" className="sr-only">What&apos;s included</h2>
                 {pkg.inclusions.length > 0 && <div><h3>Included</h3><ul className="hol-list-yes">{pkg.inclusions.map((x) => <li key={x}>{x}</li>)}</ul></div>}
@@ -155,9 +180,15 @@ export default async function PackagePage({ params }: Props) {
                     ))}</tbody>
                   </table>
                 </div>
-                <p className="hol-fine">{pkg.taxPercent > 0 ? `Taxes of ${pkg.taxPercent}% are added at checkout. ` : ""}Some departure dates have a seasonal price change, shown when you pick the date.</p>
+                <p className="hol-fine">
+                  {pkg.taxPercent > 0 ? `${pkg.taxMode === "GST_INDIA" ? "GST" : pkg.taxMode === "VAT_UAE" ? "VAT" : "Taxes"} of ${pkg.taxPercent}% is added at checkout. ` : ""}
+                  {pkg.tcsApplicable && pkg.currency === "INR" ? `TCS of ${pkg.tcsPercent}% applies to INR payments for overseas packages and can be claimed in your income-tax return. ` : ""}
+                  Some departure dates have a seasonal price change, shown when you pick the date.
+                </p>
               </section>
             )}
+
+            <VisaCheck slug={pkg.slug} />
 
             {tiers.length > 0 && (
               <section className="hol-block" aria-labelledby="cx"><h2 id="cx">Cancellation policy</h2>
@@ -185,12 +216,22 @@ export default async function PackagePage({ params }: Props) {
             )}
 
             <section className="hol-block" id="reviews" aria-labelledby="rv"><h2 id="rv">Traveller reviews</h2>
+              {pkg.aiReviewSummary && pkg.aiReviewSummary.reviewCount > 1 && (
+                <div className="hol-ai-summary">
+                  <div className="hol-ai-summary-head"><strong>Summary of verified reviews</strong><small>AI summary of {pkg.aiReviewSummary.reviewCount} reviews</small></div>
+                  <p>{pkg.aiReviewSummary.text}</p>
+                  <div className="hol-procon">
+                    {pkg.aiReviewSummary.pros.length > 0 && <div><h3>Guests loved</h3><ul className="hol-list-yes">{pkg.aiReviewSummary.pros.map((x) => <li key={x}>{x}</li>)}</ul></div>}
+                    {pkg.aiReviewSummary.cons.length > 0 && <div><h3>Good to know</h3><ul className="hol-list-note">{pkg.aiReviewSummary.cons.map((x) => <li key={x}>{x}</li>)}</ul></div>}
+                  </div>
+                </div>
+              )}
               {pkg.reviews.length === 0 ? <p className="hol-muted">No reviews yet. Travellers can review this holiday after their trip.</p> : (
                 <ul className="hol-reviews">{pkg.reviews.map((r) => (
                   <li key={r.id}>
                     <div className="hol-review-head"><Stars n={r.rating} /><strong>{r.title || "Review"}</strong></div>
                     <p>{r.body}</p>
-                    <small>{r.authorName}</small>
+                    <small>{r.authorName}{r.verified === true && <span className="hol-verified" title="Wrote this review after booking with Tripcod"> ✓ Verified traveller</span>}</small>
                   </li>
                 ))}</ul>
               )}
@@ -205,10 +246,12 @@ export default async function PackagePage({ params }: Props) {
                 <EnquiryForm packageSlug={pkg.slug} packageTitle={pkg.title} />
               </div>
             ) : (
-              <BookingCard pkg={pkg} />
+              <BookingCard pkg={pkg} lang={lang} />
             )}
           </aside>
         </div>
+
+        <PackageRecommendations slug={pkg.slug} lang={lang} />
       </div>
     </main>
   );

@@ -190,7 +190,7 @@ export async function reviewStats(db: Db, packageIds: string[]) {
 }
 
 export async function approvedReviews(db: Db, packageId: string) {
-  const items = await db.select({ id: packageReviews.id, authorName: packageReviews.authorName, rating: packageReviews.rating, title: packageReviews.title, body: packageReviews.body, createdAt: packageReviews.createdAt })
+  const items = await db.select({ id: packageReviews.id, authorName: packageReviews.authorName, rating: packageReviews.rating, title: packageReviews.title, body: packageReviews.body, verified: packageReviews.verified, createdAt: packageReviews.createdAt })
     .from(packageReviews).where(and(eq(packageReviews.packageId, packageId), eq(packageReviews.status, "APPROVED")))
     .orderBy(desc(packageReviews.createdAt)).limit(30);
   const count = items.length;
@@ -602,6 +602,7 @@ export function bookingView(b: PackageBookingRow, opts: { includeTravellers?: bo
     agentCommission: num(b.agentCommission), payableAmount: payableTotal(b), outstandingAmount: outstanding(b),
     refundAmount: num(b.refundAmount), balanceDueDate: b.balanceDueDate, nextPayment: due,
     promoCode: b.promoCode, discountAmount: num(b.discountAmount), hotelTier: b.hotelTier, tcsAmount: num(b.tcsAmount), nationality: b.nationality,
+    marketingOptIn: b.marketingOptIn,
     holdExpiresAt: b.status === "HELD" ? b.holdExpiresAt : null,
     contact: { name: b.contactName, email: b.contactEmail, phone: b.contactPhone },
     specialRequests: b.specialRequests,

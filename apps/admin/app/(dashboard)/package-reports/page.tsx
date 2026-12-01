@@ -15,16 +15,33 @@ interface Report {
 const CHANNEL_LABEL: Record<string, string> = { B2C_WEB: "Website", B2B_PORTAL: "Agency portal", PARTNER_API: "Partner API", OFFLINE: "Offline" };
 const iso = (d: Date) => d.toISOString().slice(0, 10);
 
+interface MarginRow { key: string; label: string; currency: string; bookings: number; travellers: number; sales: number; tax: number; tcs: number; commission: number; cost: number; margin: number | null; marginPercent: number | null }
+interface Funnel {
+  steps: { views: number; quotes: number; bookStarts: number; booked: number; enquiries: number };
+  conversion: { viewToQuote: number | null; quoteToStart: number | null; startToBooked: number | null; viewToBooked: number | null };
+  byAffiliate: { code: string; views: number; quotes: number; bookStarts: number; booked: number; conversion: number | null }[];
+  margin: { byPackage: MarginRow[]; byDeparture: MarginRow[] };
+  note?: string;
+}
+const pct = (v: number | null) => (v === null ? "—" : `${v}%`);
+
 export default function PackageReportsPage() {
   const [from, setFrom] = useState(iso(new Date(Date.now() - 90 * 86_400_000)));
   const [to, setTo] = useState(iso(new Date()));
   const [r, setR] = useState<Report | null>(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
+  const [funnel, setFunnel] = useState<Funnel | null>(null);
 
   async function load() {
     setLoading(true); setError("");
-    try { setR(await pkgApi<Report>(`/api/admin/package-reports?from=${from}&to=${to}`)); } catch (e: any) { setError(e.message); } finally { setLoading(false); }
+    try {
+      const [rep, fun] = await Promise.all([
+        pkgApi<Report>(`/api/admin/package-reports?from=${from}&to=${to}`),
+        pkgApi<Funnel>(`/api/admin/package-ops/funnel?from=${from}&to=${to}`).catch(() => null),
+      ]);
+      setR(rep); setFunnel(fun);
+    } catch (e: any) { setError(e.message); } finally { setLoading(false); }
   }
   useEffect(() => { void load(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -85,6 +102,58 @@ export default function PackageReportsPage() {
             </div>
           </div>
         </div>
+
+        {funnel && <>
+          <div style={ui.card}>
+            <h2 style={ui.h2}>Funnel</h2>
+            <p style={ui.muted}>Website visits through to confirmed bookings (sessions counted without personal data).</p>
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "stretch", marginTop: 10 }}>
+              {([
+                ["Package views", funnel.steps.views, null], ["Quotes", funnel.steps.quotes, funnel.conversion.viewToQuote],
+                ["Started booking", funnel.steps.bookStarts, funnel.conversion.quoteToStart], ["Booked", funnel.steps.booked, funnel.conversion.startToBooked],
+              ] as [string, number, number | null][]).map(([name, n, c], i) => (
+                <div key={name} style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                  {i > 0 && <span style={{ color: "#64748b", fontSize: 12 }}>→ {pct(c)}</span>}
+                  <div style={{ background: "#0f172a", border: "1px solid #334155", borderRadius: 10, padding: "10px 14px", minWidth: 120 }}>
+                    <div style={ui.muted}>{name}</div><div style={{ color: "#f1f5f9", fontSize: 20, fontWeight: 800 }}>{n}</div>
+                  </div>
+                </div>
+              ))}
+              <div style={{ background: "#0f172a", border: "1px solid #334155", borderRadius: 10, padding: "10px 14px", minWidth: 120 }}>
+                <div style={ui.muted}>Overall conversion</div><div style={{ color: "#FFB005", fontSize: 20, fontWeight: 800 }}>{pct(funnel.conversion.viewToBooked)}</div>
+              </div>
+              <div style={{ background: "#0f172a", border: "1px solid #334155", borderRadius: 10, padding: "10px 14px", minWidth: 120 }}>
+                <div style={ui.muted}>Enquiries</div><div style={{ color: "#f1f5f9", fontSize: 20, fontWeight: 800 }}>{funnel.steps.enquiries}</div>
+              </div>
+            </div>
+            {funnel.byAffiliate.length > 0 && <>
+              <h2 style={{ ...ui.h2, marginTop: 16 }}>By affiliate</h2>
+              <div style={tableWrap}><table style={{ ...table, minWidth: 520 }}>
+                <thead><tr>{["Affiliate", "Views", "Quotes", "Started", "Booked", "Conversion"].map((h) => <th key={h} style={ui.th}>{h}</th>)}</tr></thead>
+                <tbody>{funnel.byAffiliate.map((a) => <tr key={a.code}><td style={ui.td}>{a.code}</td><td style={ui.td}>{a.views}</td><td style={ui.td}>{a.quotes}</td><td style={ui.td}>{a.bookStarts}</td><td style={ui.td}>{a.booked}</td><td style={ui.td}>{pct(a.conversion)}</td></tr>)}</tbody>
+              </table></div>
+            </>}
+          </div>
+
+          {(["byPackage", "byDeparture"] as const).map((k) => (
+            <div key={k} style={ui.card}>
+              <h2 style={ui.h2}>Margin by {k === "byPackage" ? "package" : "departure"}</h2>
+              <div style={tableWrap}><table style={{ ...table, minWidth: 900 }}>
+                <thead><tr>{[k === "byPackage" ? "Package" : "Departure", "Bookings", "Travellers", "Sales", "Tax", "TCS", "Agent comm.", "Supplier cost", "Margin", "Margin %"].map((h) => <th key={h} style={ui.th}>{h}</th>)}</tr></thead>
+                <tbody>{funnel.margin[k].length ? funnel.margin[k].map((m) => (
+                  <tr key={m.key + m.currency}>
+                    <td style={ui.td}>{m.label} <span style={ui.muted}>{m.currency}</span></td><td style={ui.td}>{m.bookings}</td><td style={ui.td}>{m.travellers}</td>
+                    <td style={ui.td}>{fmtMoney(m.sales, m.currency)}</td><td style={ui.td}>{fmtMoney(m.tax, m.currency)}</td><td style={ui.td}>{fmtMoney(m.tcs, m.currency)}</td>
+                    <td style={ui.td}>{fmtMoney(m.commission, m.currency)}</td><td style={ui.td}>{m.cost ? fmtMoney(m.cost, m.currency) : "—"}</td>
+                    <td style={{ ...ui.td, fontWeight: 700, color: m.margin === null ? "#64748b" : m.margin >= 0 ? "#4ade80" : "#f87171" }}>{m.margin === null ? "—" : fmtMoney(m.margin, m.currency)}</td>
+                    <td style={ui.td}>{pct(m.marginPercent)}</td>
+                  </tr>
+                )) : <tr><td style={ui.td} colSpan={10}><span style={ui.muted}>No confirmed bookings in this period.</span></td></tr>}</tbody>
+              </table></div>
+              {k === "byDeparture" && funnel.note && <p style={{ ...ui.muted, marginTop: 8 }}>{funnel.note}</p>}
+            </div>
+          ))}
+        </>}
 
         <div style={ui.card}>
           <h2 style={ui.h2}>Upcoming departures (next 120 days)</h2>

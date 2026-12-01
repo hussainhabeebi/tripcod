@@ -5,8 +5,12 @@ import { useRouter } from "next/navigation";
 import { ui } from "../../../lib/ui";
 import {
   ApiError, Badge, CATEGORIES, CURRENCIES, Field, ListEditor, Notice, ROOM_TYPES, TYPE_LABEL, TagInput,
-  danger, fmtDate, grid, label, pkgApi, small, table, tableWrap, textarea, uploadImage,
+  danger, downloadAuthed, fmtDate, grid, label, pkgApi, small, table, tableWrap, textarea, uploadImage, AI_LANGS, type AiLang,
 } from "../../../lib/packages";
+import {
+  AiReviewSummary, AiSeo, AiTranslate, BrochureDraft, InsuranceAddon, SellingRules, VisaRules, useAiStatus,
+  type Costs, type HotelTier, type PackageDraft, type PricingRule, type ReviewSummary, type VisaRule,
+} from "./editor-extra";
 
 type Cur = (typeof CURRENCIES)[number];
 type Tier = { daysBefore: number; refundPercent: number };
@@ -18,12 +22,14 @@ interface Form {
   baseCurrency: Cur; taxPercent: number; allowDeposit: boolean; depositType: "PERCENT" | "FIXED"; depositValue: number;
   balanceDueDays: number; minAdvanceDays: number; minPax: number; maxPax: number; agentCommissionPercent: number;
   b2cVisible: boolean; b2bVisible: boolean; apiVisible: boolean; featured: boolean; sortOrder: number;
-  seoTitle: string; seoDescription: string; translations: Partial<Record<"ar" | "ml", Translation>>;
+  seoTitle: string; seoDescription: string; translations: Partial<Record<AiLang, Translation>>;
+  pricingRules: PricingRule[]; hotelTiers: HotelTier[]; costs: Costs; taxMode: "NONE" | "GST_INDIA" | "VAT_UAE";
+  tcsApplicable: boolean; tcsPercent: number; visaRules: VisaRule[]; visaDefaultNote: string; minGroupSize: number; alertDaysBefore: number;
 }
 interface Day { title: string; description: string; meals: ("B" | "L" | "D")[]; hotelName: string; hotelStars: number | null; activities: string[]; image: string }
 interface Addon { id?: string; name: string; description: string; pricing: "PER_PERSON" | "PER_BOOKING"; prices: Partial<Record<Cur, number>>; isActive: boolean }
 interface Departure { id: string; startDate: string; endDate: string; seatsTotal: number; seatsSold: number; seatsHeld: number; seatsLeft: number; status: string; priceAdjustmentPercent: string; note: string | null }
-interface Review { id: string; authorName: string; rating: number; title: string | null; body: string; status: string; createdAt: string }
+interface Review { id: string; authorName: string; rating: number; title: string | null; body: string; status: string; createdAt: string; verified?: boolean; sentiment?: string | null; flagged?: boolean }
 type PriceCell = { adultPrice: string; childWithBedPrice: string; childNoBedPrice: string; infantPrice: string };
 
 const EMPTY: Form = {
@@ -33,8 +39,10 @@ const EMPTY: Form = {
   heroImage: "", gallery: [], mapPoints: [], baseCurrency: "INR", taxPercent: 5, allowDeposit: false, depositType: "PERCENT", depositValue: 25,
   balanceDueDays: 30, minAdvanceDays: 3, minPax: 1, maxPax: 20, agentCommissionPercent: 5,
   b2cVisible: true, b2bVisible: true, apiVisible: true, featured: false, sortOrder: 0, seoTitle: "", seoDescription: "", translations: {},
+  pricingRules: [], hotelTiers: [], costs: {}, taxMode: "NONE", tcsApplicable: false, tcsPercent: 5, visaRules: [], visaDefaultNote: "",
+  minGroupSize: 0, alertDaysBefore: 21,
 };
-const TABS = ["Basics", "Itinerary", "Pricing", "Departures", "Add-ons", "Media", "Policies", "Visibility & SEO", "Translations", "Reviews"] as const;
+const TABS = ["Basics", "Itinerary", "Pricing", "Selling rules", "Departures", "Add-ons", "Media", "Policies", "Visa", "Visibility & SEO", "Translations", "Reviews"] as const;
 type Tab = (typeof TABS)[number];
 const n = (v: unknown, d = 0) => { const x = Number(v); return Number.isFinite(x) ? x : d; };
 const s = (v: unknown) => (v == null ? "" : String(v));
@@ -52,13 +60,16 @@ function fromApi(p: any): Form {
     balanceDueDays: n(p.balanceDueDays), minAdvanceDays: n(p.minAdvanceDays), minPax: n(p.minPax, 1), maxPax: n(p.maxPax, 20),
     agentCommissionPercent: n(p.agentCommissionPercent), b2cVisible: !!p.b2cVisible, b2bVisible: !!p.b2bVisible, apiVisible: !!p.apiVisible,
     featured: !!p.featured, sortOrder: n(p.sortOrder), seoTitle: s(p.seoTitle), seoDescription: s(p.seoDescription), translations: p.translations ?? {},
+    pricingRules: (p.pricingRules ?? []).map((r: PricingRule) => ({ ...r, percent: n(r.percent) })), hotelTiers: p.hotelTiers ?? [], costs: p.costs ?? {},
+    taxMode: p.taxMode ?? "NONE", tcsApplicable: !!p.tcsApplicable, tcsPercent: n(p.tcsPercent, 5), visaRules: p.visaRules ?? [],
+    visaDefaultNote: s(p.visaDefaultNote), minGroupSize: n(p.minGroupSize), alertDaysBefore: n(p.alertDaysBefore, 21),
   };
 }
 
 function toApi(f: Form) {
   const nil = (v: string) => (v.trim() ? v.trim() : null);
   const translations: Form["translations"] = {};
-  for (const lang of ["ar", "ml"] as const) {
+  for (const lang of AI_LANGS.map((l) => l.code)) {
     const t = f.translations[lang];
     if (!t) continue;
     const clean: Translation = {};
@@ -71,6 +82,15 @@ function toApi(f: Form) {
   return {
     ...f, slug: f.slug.trim() || undefined, subtitle: nil(f.subtitle), departureCity: nil(f.departureCity), overview: nil(f.overview),
     terms: nil(f.terms), heroImage: nil(f.heroImage), seoTitle: nil(f.seoTitle), seoDescription: nil(f.seoDescription), translations,
+    visaDefaultNote: nil(f.visaDefaultNote),
+    hotelTiers: f.hotelTiers.filter((t) => t.code && t.name).map((t) => ({
+      code: t.code, name: t.name.trim(), ...(t.description?.trim() ? { description: t.description.trim() } : {}),
+      supplements: Object.fromEntries(Object.entries(t.supplements).filter(([, v]) => typeof v === "number" && Number.isFinite(v))),
+    })),
+    costs: Object.fromEntries(Object.entries(f.costs).map(([c, v]) => [c, {
+      ...(typeof v?.perPerson === "number" ? { perPerson: v.perPerson } : {}), ...(typeof v?.perBooking === "number" ? { perBooking: v.perBooking } : {}),
+    }]).filter(([, v]) => Object.keys(v as object).length)),
+    visaRules: f.visaRules.filter((r) => r.nationalities.length).map((r) => ({ ...r, note: r.note?.trim() || undefined })),
   };
 }
 
@@ -111,6 +131,9 @@ export default function PackageEditor({ id }: { id: string | null }) {
   const [addons, setAddons] = useState<Addon[]>([]);
   const [departures, setDepartures] = useState<Departure[]>([]);
   const [reviews, setReviews] = useState<Review[]>([]);
+  const [reviewSummary, setReviewSummary] = useState<ReviewSummary | null>(null);
+  const [draftDays, setDraftDays] = useState<Day[] | null>(null);
+  const aiStatus = useAiStatus();
   const [loading, setLoading] = useState(!!id);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -129,7 +152,7 @@ export default function PackageEditor({ id }: { id: string | null }) {
       for (const x of d.prices) p[`${x.currency}:${x.roomType}`] = { adultPrice: s(x.adultPrice), childWithBedPrice: s(x.childWithBedPrice), childNoBedPrice: s(x.childNoBedPrice), infantPrice: s(x.infantPrice) };
       setPrices(p);
       setAddons(d.addons.map((a: any) => ({ id: a.id, name: a.name, description: s(a.description), pricing: a.pricing, prices: a.prices ?? {}, isActive: a.isActive })));
-      setDepartures(d.departures); setReviews(d.reviews);
+      setDepartures(d.departures); setReviews(d.reviews); setReviewSummary(d.package.aiReviewSummary ?? null);
     } catch (e: any) { setError(e.message); } finally { setLoading(false); }
   }, [id]);
   useEffect(() => { void load(); }, [load]);
@@ -145,6 +168,12 @@ export default function PackageEditor({ id }: { id: string | null }) {
   const saveCore = () => run(async () => {
     if (!id) {
       const d = await pkgApi<{ package: { id: string } }>("/api/admin/packages", { method: "POST", body: toApi(form) });
+      // Itinerary drafted by AI from a brochure is saved straight after the package is created.
+      if (draftDays?.length) {
+        await pkgApi(`/api/admin/packages/${d.package.id}/itinerary`, { method: "PUT", body: {
+          days: draftDays.map((x) => ({ title: x.title, description: x.description || null, meals: x.meals, hotelName: x.hotelName || null, hotelStars: x.hotelStars || null, activities: x.activities, image: x.image || null })),
+        } }).catch(() => {});
+      }
       router.replace(`/packages/${d.package.id}`);
       return;
     }
@@ -178,6 +207,25 @@ export default function PackageEditor({ id }: { id: string | null }) {
     setStatus(d.package.status);
   }, st === "PUBLISHED" ? "Published" : st === "ARCHIVED" ? "Archived" : "Moved to draft");
 
+  function applyDraft(d: PackageDraft) {
+    setForm((f) => ({
+      ...f,
+      ...(d.title ? { title: d.title } : {}), ...(d.subtitle ? { subtitle: d.subtitle } : {}), ...(d.category ? { category: d.category } : {}),
+      ...(d.destinations?.length ? { destinations: d.destinations } : {}), ...(d.countryCodes?.length ? { countryCodes: d.countryCodes } : {}),
+      ...(typeof d.nights === "number" ? { nights: d.nights } : {}), ...(typeof d.days === "number" ? { days: d.days } : {}),
+      ...(d.overview ? { overview: d.overview } : {}), ...(d.highlights?.length ? { highlights: d.highlights } : {}),
+      ...(d.inclusions?.length ? { inclusions: d.inclusions } : {}), ...(d.exclusions?.length ? { exclusions: d.exclusions } : {}),
+      ...(d.terms ? { terms: d.terms } : {}), ...(d.cancellationPolicy?.length ? { cancellationPolicy: d.cancellationPolicy } : {}),
+      ...(d.seoTitle ? { seoTitle: d.seoTitle } : {}), ...(d.seoDescription ? { seoDescription: d.seoDescription } : {}),
+    }));
+    setDraftDays((d.itinerary ?? []).filter((x) => x.title).map((x) => ({
+      title: x.title, description: x.description ?? "", meals: x.meals ?? [], hotelName: x.hotelName ?? "", hotelStars: x.hotelStars ?? null, activities: x.activities ?? [], image: "",
+    })));
+  }
+
+  // Twin-sharing adult price per currency (for the margin hint on the selling-rules tab).
+  const twinAdult = Object.fromEntries(CURRENCIES.map((c) => [c, Number(prices[`${c}:TWIN`]?.adultPrice) || undefined]).filter(([, v]) => v)) as Partial<Record<Cur, number>>;
+
   if (loading) return <p style={ui.muted}>Loading…</p>;
   const saveBar = (onSave: () => void, text = "Save") => (
     <div style={{ display: "flex", justifyContent: "flex-end", marginTop: 14 }}>
@@ -200,6 +248,8 @@ export default function PackageEditor({ id }: { id: string | null }) {
               ? <button style={{ ...ui.btn, background: "#16a34a" }} disabled={busy} onClick={() => changeStatus("PUBLISHED")}>Publish</button>
               : <button style={ui.ghost} disabled={busy} onClick={() => changeStatus("DRAFT")}>Unpublish</button>}
             {status !== "ARCHIVED" && <button style={ui.ghost} disabled={busy} onClick={() => changeStatus("ARCHIVED")}>Archive</button>}
+            <button style={{ ...ui.ghost, borderColor: "#6d28d9", color: "#c4b5fd" }} disabled={busy || aiStatus?.available === false} title="Refresh this package in AI search and recommendations"
+              onClick={() => run(async () => { const r = await pkgApi<{ indexed: number }>("/api/admin/package-ai/reindex", { method: "POST", body: { packageId: id } }); if (!r.indexed) throw new Error("Could not index the package right now"); }, "Re-indexed for AI search")}>✨ Re-index for AI search</button>
           </div>
         )}
       </div>
@@ -213,6 +263,9 @@ export default function PackageEditor({ id }: { id: string | null }) {
 
       <Notice error={error} ok={ok} />
       {problems.length > 0 && <ul style={{ ...ui.err, paddingLeft: 28 }}>{problems.map((p) => <li key={p}>{p}</li>)}</ul>}
+
+      {!id && <BrochureDraft onDraft={applyDraft} />}
+      {!id && draftDays && draftDays.length > 0 && <p style={{ ...ui.muted, marginBottom: 10 }}>Drafted itinerary: {draftDays.length} days ({draftDays.map((x) => x.title).slice(0, 3).join(" · ")}{draftDays.length > 3 ? " …" : ""}) — saved when you create the package.</p>}
 
       <div style={ui.card}>
         {tab === "Basics" && <>
@@ -330,6 +383,19 @@ export default function PackageEditor({ id }: { id: string | null }) {
           {saveBar(savePricing, "Save pricing")}
         </>}
 
+        {tab === "Selling rules" && id && <>
+          <SellingRules twinAdult={twinAdult} onChange={(patch) => setForm((f) => ({ ...f, ...patch }))} value={{
+            pricingRules: form.pricingRules, hotelTiers: form.hotelTiers, costs: form.costs, taxMode: form.taxMode, tcsApplicable: form.tcsApplicable,
+            tcsPercent: form.tcsPercent, taxPercent: form.taxPercent, minGroupSize: form.minGroupSize, alertDaysBefore: form.alertDaysBefore,
+          }} />
+          {saveBar(saveCore, "Save selling rules")}
+        </>}
+
+        {tab === "Visa" && id && <>
+          <VisaRules rules={form.visaRules} defaultNote={form.visaDefaultNote} onChange={(patch) => setForm((f) => ({ ...f, ...patch }))} />
+          {saveBar(saveCore, "Save visa rules")}
+        </>}
+
         {tab === "Departures" && id && <Departures id={id} type={form.type} departures={departures} reload={load} />}
 
         {tab === "Add-ons" && id && <>
@@ -360,6 +426,7 @@ export default function PackageEditor({ id }: { id: string | null }) {
             );
           })}
           <button type="button" style={ui.ghost} onClick={() => setAddons((all) => [...all, { name: "", description: "", pricing: "PER_PERSON", prices: {}, isActive: true }])}>+ Add add-on</button>
+          <InsuranceAddon packageId={id} onDone={() => { void load(); setOk("TripSafe insurance add-on saved"); }} />
           {saveBar(saveAddons, "Save add-ons")}
         </>}
 
@@ -425,6 +492,7 @@ export default function PackageEditor({ id }: { id: string | null }) {
           </div>
           <div style={{ ...grid(220), marginTop: 14 }}>
             <Field label="Sort order" hint="Lower numbers appear first"><NumInput value={form.sortOrder} onChange={(v) => set("sortOrder", v)} /></Field>
+            <div style={{ gridColumn: "1 / -1" }}><AiSeo packageId={id} onSuggest={(x) => setForm((f) => ({ ...f, seoTitle: x.seoTitle.slice(0, 120), seoDescription: x.seoDescription.slice(0, 320) }))} /></div>
             <Field label={`SEO title (${form.seoTitle.length}/120)`} style={{ gridColumn: "1 / -1" }}><input style={ui.input} maxLength={120} value={form.seoTitle} onChange={(e) => set("seoTitle", e.target.value)} placeholder={form.title} /></Field>
             <Field label={`SEO description (${form.seoDescription.length}/320)`} style={{ gridColumn: "1 / -1" }}><textarea style={textarea} maxLength={320} value={form.seoDescription} onChange={(e) => set("seoDescription", e.target.value)} /></Field>
           </div>
@@ -432,13 +500,14 @@ export default function PackageEditor({ id }: { id: string | null }) {
         </>}
 
         {tab === "Translations" && id && <>
+          <AiTranslate packageId={id} onDone={(t) => setForm((f) => ({ ...f, translations: t as Form["translations"] }))} />
           <p style={ui.muted}>Optional. Empty fields fall back to English.</p>
-          {(["ar", "ml"] as const).map((lang) => {
+          {AI_LANGS.map((l) => l.code).map((lang) => {
             const t = form.translations[lang] ?? {};
             const upd = (patch: Translation) => set("translations", { ...form.translations, [lang]: { ...t, ...patch } });
             return (
-              <div key={lang} style={{ border: "1px solid #334155", borderRadius: 10, padding: 12, marginTop: 12 }} dir={lang === "ar" ? "rtl" : undefined}>
-                <h2 style={ui.h2}>{lang === "ar" ? "Arabic (العربية)" : "Malayalam (മലയാളം)"}</h2>
+              <details key={lang} open={!!form.translations[lang]} style={{ border: "1px solid #334155", borderRadius: 10, padding: 12, marginTop: 12 }} dir={lang === "ar" ? "rtl" : undefined}>
+                <summary style={{ ...ui.h2, cursor: "pointer" }}>{AI_LANGS.find((x) => x.code === lang)!.name}{form.translations[lang] ? "" : " — not translated"}</summary>
                 <div style={grid(240)}>
                   <Field label="Title"><input style={ui.input} value={t.title ?? ""} onChange={(e) => upd({ title: e.target.value })} /></Field>
                   <Field label="Subtitle"><input style={ui.input} value={t.subtitle ?? ""} onChange={(e) => upd({ subtitle: e.target.value })} /></Field>
@@ -449,13 +518,16 @@ export default function PackageEditor({ id }: { id: string | null }) {
                   <Field label="Inclusions"><ListEditor value={t.inclusions ?? []} onChange={(v) => upd({ inclusions: v })} /></Field>
                   <Field label="Exclusions"><ListEditor value={t.exclusions ?? []} onChange={(v) => upd({ exclusions: v })} /></Field>
                 </div>
-              </div>
+              </details>
             );
           })}
           {saveBar(saveCore, "Save translations")}
         </>}
 
-        {tab === "Reviews" && id && <Reviews packageId={id} reviews={reviews} reload={load} />}
+        {tab === "Reviews" && id && <>
+          <AiReviewSummary packageId={id} summary={reviewSummary} />
+          <Reviews packageId={id} reviews={reviews} reload={load} />
+        </>}
       </div>
     </div>
   );
@@ -498,6 +570,14 @@ function Departures({ id, type, departures, reload }: { id: string; type: string
   const [error, setError] = useState("");
   const [ok, setOk] = useState("");
   const [busy, setBusy] = useState(false);
+  const [waiting, setWaiting] = useState<Record<string, number>>({});
+  useEffect(() => {
+    pkgApi<{ waitlist: { departureId: string | null; status: string; pax: number }[] }>(`/api/admin/package-ops/waitlist?packageId=${id}&status=WAITING`)
+      .then((r) => { const m: Record<string, number> = {}; for (const w of r.waitlist) if (w.departureId) m[w.departureId] = (m[w.departureId] ?? 0) + 1; setWaiting(m); })
+      .catch(() => {});
+  }, [id, departures]);
+  const download = (depId: string, kind: "rooming-list" | "manifest", date: string) =>
+    void downloadAuthed(`/api/admin/package-ops/departures/${depId}/${kind}.csv`, `${kind}-${date}.csv`).catch((e) => setError(e.message));
   const today = new Date().toISOString().slice(0, 10);
   const upcoming = departures.filter((d) => d.startDate >= today);
   const past = departures.filter((d) => d.startDate < today);
@@ -538,6 +618,9 @@ function Departures({ id, type, departures, reload }: { id: string; type: string
           </> : <>
             <button style={{ ...ui.ghost, ...small }} onClick={() => setEdit({ ...edit, [d.id]: { seatsTotal: d.seatsTotal, priceAdjustmentPercent: Number(d.priceAdjustmentPercent), status: d.status, note: d.note ?? "" } })}>Edit</button>{" "}
             <Link href={`/package-bookings?departureId=${d.id}`} style={{ ...ui.ghost, ...small, textDecoration: "none" }}>Bookings</Link>{" "}
+            <button style={{ ...ui.ghost, ...small }} disabled={!d.seatsSold} title="Rooming list (CSV)" onClick={() => download(d.id, "rooming-list", d.startDate)}>Rooming</button>{" "}
+            <button style={{ ...ui.ghost, ...small }} disabled={!d.seatsSold} title="Traveller manifest (CSV)" onClick={() => download(d.id, "manifest", d.startDate)}>Manifest</button>{" "}
+            {waiting[d.id] ? <><Link href={`/package-waitlist?departureId=${d.id}`} style={{ ...ui.ghost, ...small, textDecoration: "none", color: "#fbbf24" }}>Waitlist {waiting[d.id]}</Link>{" "}</> : null}
             <button style={{ ...danger, ...small }} disabled={busy} onClick={() => { if (confirm(`Delete departure ${d.startDate}?`)) void run(() => pkgApi(`/api/admin/packages/${id}/departures/${d.id}`, { method: "DELETE" }), () => "Deleted"); }}>Delete</button>
           </>}
         </td>
@@ -600,7 +683,10 @@ function Reviews({ packageId, reviews, reload }: { packageId: string; reviews: R
       {reviews.map((r) => (
         <div key={r.id} style={{ borderBottom: "1px solid #334155", padding: "10px 0" }}>
           <div style={{ ...row, justifyContent: "space-between" }}>
-            <div style={row}><span style={{ color: "#FFB005" }}>{"★".repeat(r.rating)}{"☆".repeat(5 - r.rating)}</span><strong style={ui.text}>{r.title ?? ""}</strong><span style={ui.muted}>— {r.authorName}, {fmtDate(r.createdAt)}</span><Badge value={r.status} /></div>
+            <div style={row}><span style={{ color: "#FFB005" }}>{"★".repeat(r.rating)}{"☆".repeat(5 - r.rating)}</span><strong style={ui.text}>{r.title ?? ""}</strong><span style={ui.muted}>— {r.authorName}, {fmtDate(r.createdAt)}</span><Badge value={r.status} />
+              {r.verified && <Badge value="APPROVED" text="✓ Verified booking" />}
+              {r.sentiment && <Badge value={r.sentiment === "POSITIVE" ? "SUCCESS" : r.sentiment === "NEGATIVE" ? "FAILED" : "PENDING"} text={label(r.sentiment)} />}
+              {r.flagged && <Badge value="FAILED" text="⚑ Needs attention" />}</div>
             <div style={row}>
               {r.status !== "APPROVED" && <button style={{ ...ui.btn, ...small, background: "#16a34a" }} onClick={() => run(() => pkgApi(`/api/admin/package-reviews/${r.id}`, { method: "PATCH", body: { status: "APPROVED" } }), "Approved")}>Approve</button>}
               {r.status !== "REJECTED" && <button style={{ ...ui.ghost, ...small }} onClick={() => run(() => pkgApi(`/api/admin/package-reviews/${r.id}`, { method: "PATCH", body: { status: "REJECTED" } }), "Rejected")}>Reject</button>}

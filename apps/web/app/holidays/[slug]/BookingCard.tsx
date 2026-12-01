@@ -1,9 +1,10 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { addDaysIso, availabilityLabel, formatDate, formatMoney, type PackageDetail } from "../lib";
+import { ApproxPrice, WaitlistForm } from "./PackageExtras";
+import { addDaysIso, availabilityLabel, formatDate, formatMoney, withLang, type PackageDetail } from "../lib";
 
-export default function BookingCard({ pkg }: { pkg: PackageDetail }) {
+export default function BookingCard({ pkg, lang }: { pkg: PackageDetail; lang?: string }) {
   const open = useMemo(() => pkg.departures.filter((d) => d.availability === "AVAILABLE" || d.availability === "FEW_LEFT"), [pkg.departures]);
   const [departureId, setDepartureId] = useState(open[0]?.id ?? "");
   const minDate = addDaysIso(pkg.booking.minAdvanceDays);
@@ -15,7 +16,7 @@ export default function BookingCard({ pkg }: { pkg: PackageDetail }) {
   const price = priceFor(chosen?.priceAdjustmentPercent ?? 0);
   const fixed = pkg.type === "FIXED_DEPARTURE";
   const canBook = fixed ? Boolean(chosen) : Boolean(date && date >= minDate);
-  const href = `/holidays/${pkg.slug}/book?${fixed ? `departure=${encodeURIComponent(departureId)}` : `date=${date}`}`;
+  const href = withLang(`/holidays/${pkg.slug}/book?${fixed ? `departure=${encodeURIComponent(departureId)}` : `date=${date}`}`, lang);
   const list = showAll ? pkg.departures : pkg.departures.slice(0, 6);
 
   return (
@@ -26,6 +27,7 @@ export default function BookingCard({ pkg }: { pkg: PackageDetail }) {
           <strong>{formatMoney(price, pkg.currency, true) || "—"}</strong>
           <small>per person, twin sharing</small>
         </div>
+        <ApproxPrice amount={price} currency={pkg.currency} />
 
         {fixed ? (
           pkg.departures.length === 0 ? <p className="hol-muted">No upcoming departures right now. Send us an enquiry and we will tell you when new dates open.</p> : (
@@ -52,6 +54,8 @@ export default function BookingCard({ pkg }: { pkg: PackageDetail }) {
             <small className="hol-muted">Book at least {pkg.booking.minAdvanceDays} days ahead.</small>
           </label>
         )}
+
+        {fixed && <WaitlistForm slug={pkg.slug} departures={pkg.departures} />}
 
         {canBook
           ? <a className="tc-btn tc-btn-amber hol-btn-block" href={href}>Book now</a>

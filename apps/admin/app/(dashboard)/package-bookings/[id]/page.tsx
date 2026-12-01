@@ -3,7 +3,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useState, type CSSProperties } from "react";
 import { useParams } from "next/navigation";
 import { ui } from "../../../../lib/ui";
-import { Badge, Field, Notice, copy, danger, fmtDate, fmtDateTime, fmtMoney, grid, label, pkgApi, small, table, tableWrap, textarea } from "../../../../lib/packages";
+import { Badge, Field, Notice, copy, danger, fmtDate, fmtDateTime, fmtMoney, grid, label, openAuthedDocument, pkgApi, small, table, tableWrap, textarea } from "../../../../lib/packages";
 
 interface Traveller { type: "ADULT" | "CHILD" | "INFANT"; title?: string; firstName: string; lastName: string; dob?: string; gender?: "M" | "F"; nationality?: string; passportNumber?: string; passportExpiry?: string }
 interface Booking {
@@ -15,6 +15,8 @@ interface Booking {
   balanceDueDate: string | null; nextPayment: { kind: string; amount: number } | null; holdExpiresAt: string | null;
   contact: { name: string; email: string; phone: string }; specialRequests: string | null; travellers: Traveller[]; internalNotes: string | null;
   agentId: string | null; partnerApiKeyId: string | null; cancelledAt: string | null; cancelReason: string | null; confirmedAt: string | null; createdAt: string;
+  promoCode: string | null; discountAmount: number; hotelTier: string | null; tcsAmount: number; nationality: string | null;
+  costAmount?: number; affiliateCode?: string | null; marketingOptIn?: boolean; consentAt?: string | null; margin?: number | null;
 }
 interface Payment { id: string; gateway: string; kind: string; amount: string; currency: string; status: string; paymentUrl: string | null; gatewayPaymentId: string | null; note: string | null; createdAt: string }
 interface Detail { booking: Booking; payments: Payment[]; package: { slug: string; title: string } | null; bookingUrl: string; suggestedRefund: { refundPercent: number; refundAmount: number } }
@@ -83,6 +85,13 @@ export default function PackageBookingPage() {
           onClick={() => run(async () => { const r = await pkgApi<{ paymentUrl: string; amount: number; kind: string }>(`/api/admin/package-bookings/${pathId}/payment-link`, { method: "POST" }); setLink(r.paymentUrl); copy(r.paymentUrl); return r; },
             (r) => `Payment link for ${fmtMoney(r.amount, b.currency)} (${String(r.kind).toLowerCase()}) copied to clipboard`)}>Send payment link</button>}
         <button style={ui.ghost} onClick={() => { copy(d.bookingUrl); setOk("Customer booking page link copied"); }}>Copy customer link</button>
+        {(["voucher", "invoice", "itinerary"] as const).map((kind) => (
+          <button key={kind} style={ui.ghost} disabled={kind === "voucher" && !["CONFIRMED", "COMPLETED"].includes(b.status)}
+            title={kind === "voucher" && !["CONFIRMED", "COMPLETED"].includes(b.status) ? "Available once the booking is confirmed" : undefined}
+            onClick={() => { setError(""); void openAuthedDocument(`/api/admin/package-ops/docs/${pathId}/${kind}`).catch((e) => setError(e.message)); }}>
+            {kind === "voucher" ? "🎫 Voucher" : kind === "invoice" ? "🧾 Invoice" : "🗺️ Itinerary"}
+          </button>
+        ))}
         {d.package && <Link href={`/packages`} style={{ ...ui.ghost, textDecoration: "none" }}>Package</Link>}
         {active && <button style={danger} onClick={() => setCancel({ ...cancel, open: !cancel.open })}>Cancel booking</button>}
       </div>
@@ -112,6 +121,11 @@ export default function PackageBookingPage() {
             <span style={k}>Payment plan</span><span style={v}>{b.paymentPlan === "DEPOSIT" ? `Deposit ${fmtMoney(b.depositAmount, b.currency)}` : "Full payment"}</span>
             {b.balanceDueDate && <><span style={k}>Balance due</span><span style={v}>{fmtDate(b.balanceDueDate)}</span></>}
             {b.status === "HELD" && b.holdExpiresAt && <><span style={k}>Seats held until</span><span style={v}>{fmtDateTime(b.holdExpiresAt)}</span></>}
+            {b.hotelTier && <><span style={k}>Hotel option</span><span style={v}>{b.hotelTier}</span></>}
+            {b.promoCode && <><span style={k}>Promo code</span><span style={v}>{b.promoCode} (− {fmtMoney(b.discountAmount, b.currency)})</span></>}
+            {b.nationality && <><span style={k}>Nationality</span><span style={v}>{b.nationality}</span></>}
+            {b.affiliateCode && <><span style={k}>Affiliate</span><span style={v}>{b.affiliateCode}</span></>}
+            <span style={k}>Consent</span><span style={v}>{b.consentAt ? `Terms & privacy accepted ${fmtDateTime(b.consentAt)}` : "Not recorded"}{b.marketingOptIn ? " · marketing opt-in" : " · no marketing"}</span>
             <span style={k}>Booked</span><span style={v}>{fmtDateTime(b.createdAt)}</span>
             {b.confirmedAt && <><span style={k}>Confirmed</span><span style={v}>{fmtDateTime(b.confirmedAt)}</span></>}
             {b.cancelledAt && <><span style={k}>Cancelled</span><span style={v}>{fmtDateTime(b.cancelledAt)} — {b.cancelReason}</span></>}
@@ -128,6 +142,9 @@ export default function PackageBookingPage() {
             <tr><td style={ui.td}>Paid</td><td style={{ ...ui.td, textAlign: "right", color: "#4ade80" }}>{fmtMoney(b.paidAmount, b.currency)}</td></tr>
             <tr><td style={ui.td}>Outstanding</td><td style={{ ...ui.td, textAlign: "right", color: b.outstandingAmount > 0 ? "#fbbf24" : "#e2e8f0" }}>{fmtMoney(b.outstandingAmount, b.currency)}</td></tr>
             {b.refundAmount > 0 && <tr><td style={ui.td}>Refund</td><td style={{ ...ui.td, textAlign: "right", color: "#fb923c" }}>{fmtMoney(b.refundAmount, b.currency)}</td></tr>}
+            {b.tcsAmount > 0 && <tr><td style={ui.td}><span style={ui.muted}>incl. TCS collected</span></td><td style={{ ...ui.td, textAlign: "right" }}>{fmtMoney(b.tcsAmount, b.currency)}</td></tr>}
+            {(b.costAmount ?? 0) > 0 && <tr><td style={ui.td}><span style={ui.muted}>Supplier cost</span></td><td style={{ ...ui.td, textAlign: "right" }}>{fmtMoney(b.costAmount, b.currency)}</td></tr>}
+            {b.margin != null && <tr><td style={ui.td}><span style={ui.muted}>Margin (before tax)</span></td><td style={{ ...ui.td, textAlign: "right", color: b.margin >= 0 ? "#4ade80" : "#f87171", fontWeight: 700 }}>{fmtMoney(b.margin, b.currency)}</td></tr>}
           </tbody></table>
         </div>
       </div>
