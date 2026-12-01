@@ -9,6 +9,10 @@ const NAV_ITEMS = [
   { href: "/tenants",      label: "Tenants",       icon: "🏢" },
   { href: "/bookings",     label: "Bookings",      icon: "📋" },
   { href: "/tripsafe",     label: "TripSafe",      icon: "🛡️" },
+  { href: "/packages",     label: "Packages",      icon: "🏝️" },
+  { href: "/package-bookings", label: "Package bookings", icon: "🧳" },
+  { href: "/package-enquiries", label: "Package enquiries", icon: "✉️" },
+  { href: "/package-reports", label: "Package reports", icon: "📈" },
   { href: "/agents",       label: "Agents",        icon: "👥" },
   { href: "/leadvyne-agencies", label: "Leadvyne agencies", icon: "💬" },
   { href: "/agent-requests", label: "Agent requests", icon: "📨" },
@@ -34,6 +38,7 @@ const SECTION_OF: Record<string, string> = {
   "/agents": "agents", "/leadvyne-agencies": "agents",
   "/agent-requests": "agent_requests", "/wallet-recharges": "wallet_recharges",
   "/customer-wallets": "customer_wallets", "/support": "support", "/finance": "finance", "/transactions": "finance", "/supplier-logs": "logs",
+  "/packages": "packages", "/package-bookings": "packages", "/package-enquiries": "packages", "/package-reports": "packages", "/package-reviews": "packages",
 };
 type AdminMe = { user: { name: string | null; email: string | null }; role: string; roleLabel: string; fullAccess: boolean; sections: string[]; canManageUsers: boolean };
 

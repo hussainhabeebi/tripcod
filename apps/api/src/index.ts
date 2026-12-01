@@ -37,6 +37,11 @@ import { sessionRoutes }       from "./routes/session.js";
 import { checkoutRoutes }      from "./routes/checkout.js";
 import { whatsappRoutes }      from "./routes/whatsapp.js";
 import { partnerRoutes }       from "./routes/partner.js";
+import { partnerPackageRoutes } from "./routes/partner-packages.js";
+import { packagePublicRoutes } from "./routes/packages.js";
+import { agentPackageRoutes }  from "./routes/agent-packages.js";
+import { sweepPackages }       from "./lib/packages.js";
+import { createDb }            from "@tripcod/db";
 import { profileRoutes }       from "./routes/profile.js";
 import { customerWalletRoutes } from "./routes/customer-wallet.js";
 import { customerTripRoutes, guestTripRoutes } from "./routes/trips.js";
@@ -68,7 +73,9 @@ app.route("/api/agent-public",   agentPublicRoutes);
 app.route("/api/duffel-sandbox", duffelSandboxRoutes);
 app.route("/api/book",           bookDirectRoutes);
 app.route("/api/integrations",   integrationRoutes);
+app.route("/api/partner/v1/packages", partnerPackageRoutes);   // Packages API (scope "packages")
 app.route("/api/partner/v1",    partnerRoutes);
+app.route("/api/packages",       packagePublicRoutes);
 // Guest "find my booking" — authorised by a short-lived signed trip token.
 app.route("/api/trips",          guestTripRoutes);
 app.post("/api/trips/support",   createGuestSupportRequest);
@@ -105,7 +112,8 @@ app.route("/api/bookings", bookingRoutes);
 app.route("/api/payments", paymentRoutes);
 app.route("/api/eticket",  eticketRoutes);
 app.route("/api/agents",   agentRoutes);
-app.route("/api/agent/trips", customerTripRoutes);   // agency portal: same trip routes, agency-scoped
+app.route("/api/agent/trips", customerTripRoutes);
+app.route("/api/agent/packages", agentPackageRoutes); // agency portal: tour packages at net price   // agency portal: same trip routes, agency-scoped
 app.route("/api/agent",    agentPortalRoutes);
 app.route("/api/wallet",   walletRoutes);
 app.route("/api/whatsapp", whatsappRoutes);
@@ -150,6 +158,8 @@ export default {
     if (event.cron === HOLD_EXPIRY_CRON) return;
     ctx.waitUntil(sweepFareAlerts(env).then((r) => console.info("[fare-alert-sweep]", r)).catch((err) => console.error("[fare-alert-sweep]", err)));
     // Automatic exchange rates (INR ↔ GCC currencies, USD) for prices and AED payments.
+    // Tour packages: release lapsed seat holds, send balance reminders, close finished trips.
+    ctx.waitUntil(sweepPackages(env, createDb(env.DATABASE_URL)).then((r) => console.info("[packages] sweep", r)).catch((err) => console.error("[packages] sweep", err)));
     ctx.waitUntil(refreshAutoRates(env).then((r) => console.info("[fx] auto rates", r.ok ? r.rates.source : r.error)).catch((err) => console.error("[fx]", err)));
   },
 };

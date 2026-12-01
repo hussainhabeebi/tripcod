@@ -7,6 +7,7 @@ import { creditAgentWallet } from "../../lib/agent-program.js";
 import { handleHotelNomodEvent } from "../../lib/hotel-order-store.js";
 import { and, eq, inArray } from "drizzle-orm";
 import type { Env, Variables } from "../../types.js";
+import { handlePackageNomodEvent } from "../../lib/packages.js";
 
 // Nomod delivers webhooks through Svix: svix-id / svix-timestamp / svix-signature
 // headers, signed with the endpoint's "whsec_…" signing secret.
@@ -54,6 +55,11 @@ export const nomodWebhook: Handler<{ Bindings: Env; Variables: Variables }> = as
     : [];
 
   if (!payment) {
+    // Tour package payment (deposit, balance or full) — tripcod.com/holidays, portal or partner API.
+    if (await handlePackageNomodEvent(c.env, db, type, chargeId, candidates)) {
+      console.info(`[nomod-webhook] ${type} charge=${chargeId ?? "?"}: package payment`);
+      return c.json({ ok: true, package: true });
+    }
     // Website hotel booking (hotel_bookings, separate from flight payments).
     const reported = Number(charge.total ?? charge.amount);
     const hotel = await handleHotelNomodEvent(c.env, db, type, chargeId, candidates, {

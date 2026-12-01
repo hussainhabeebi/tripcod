@@ -21,6 +21,7 @@ import { customerWalletsAdminRoutes } from "./customer-wallets.js";
 import { cancellationsAdminRoutes, supportAdminRoutes } from "./post-booking.js";
 import { agentProgramAdminRoutes } from "./agent-program.js";
 import { leadvyneAgentsAdminRoutes } from "./leadvyne-agents.js";
+import { packagesAdminRoutes, packageBookingsAdminRoutes, packageEnquiriesAdminRoutes, packageReviewsAdminRoutes, packageReportsAdminRoutes } from "./packages.js";
 
 export const adminRoutes = new Hono<{ Bindings: Env; Variables: Variables }>();
 
@@ -67,6 +68,11 @@ adminRoutes.route("/supplier-logs",  supplierLogsAdminRoutes);
 adminRoutes.route("/customer-wallets", customerWalletsAdminRoutes);
 adminRoutes.route("/cancellations", cancellationsAdminRoutes);
 adminRoutes.route("/support-requests", supportAdminRoutes);
+adminRoutes.route("/packages",          packagesAdminRoutes);
+adminRoutes.route("/package-bookings",  packageBookingsAdminRoutes);
+adminRoutes.route("/package-enquiries", packageEnquiriesAdminRoutes);
+adminRoutes.route("/package-reviews",   packageReviewsAdminRoutes);
+adminRoutes.route("/package-reports",   packageReportsAdminRoutes);
 
 // Platform-level dashboard stats (SUPER_ADMIN only)
 adminRoutes.get("/dashboard", async (c) => {

@@ -27,7 +27,7 @@ export default async function DestinationPage({ params }: { params: Promise<{ sl
   return <main className="tc-page">
     <section className="tc-page-hero"><div className="home-shell"><div className="section-kicker light">Your next getaway</div><h1>{destination.flag} {destination.name}</h1><p>{destination.text}</p></div></section>
     <section className="home-shell tc-section"><div className="info-content">
-      <a href="/destinations" className="text-link">← All destinations</a>
+      <p className="destination-links"><a href="/destinations" className="text-link">← All destinations</a> · <a href={`/holidays?destination=${encodeURIComponent(destination.name)}`} className="text-link">Packages for {destination.name} →</a></p>
       <h2>A trip shaped around you.</h2>
       <p>Tell us who is travelling, when you want to go and what you would like to experience. This is a destination enquiry, with a tailored itinerary and quote to be agreed before booking.</p>
       <div className="info-callout"><strong>Request a tailored quote</strong><p>There is no fixed package price or set of inclusions on this page. Your written quotation should specify the details below, its validity and the conditions for confirming your trip.</p><a className="tc-btn tc-btn-amber" href={bookingLink(destination)} target="_blank" rel="noopener noreferrer">Enquire on WhatsApp ↗</a></div>

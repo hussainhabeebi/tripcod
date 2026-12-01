@@ -1,0 +1,238 @@
+// Public holiday packages API (tripcod.com/holidays). No login needed; a
+// signed-in customer's bookings are also linked to their account.
+//
+//   GET  /api/packages                         search (q, destination, category, month, minNights, maxNights, minPrice, maxPrice, currency, lang, sort, page)
+//   GET  /api/packages/media/*                 package images (R2)
+//   GET  /api/packages/bookings/:reference?t=  booking page (access token from the confirmation email)
+//   POST /api/packages/bookings/:reference/pay pay the deposit / balance / full amount (Nomod)
+//   POST /api/packages/bookings/:reference/review
+//   POST /api/packages/enquiries               general holiday enquiry
+//   GET  /api/packages/:slug                   detail
+//   POST /api/packages/:slug/quote             server-priced quote
+//   POST /api/packages/:slug/book              hold seats, create booking, return payment link
+//   POST /api/packages/:slug/enquire           enquiry for this package (custom quote)
+
+import { Hono } from "hono";
+import type { Context } from "hono";
+import { zValidator } from "@hono/zod-validator";
+import { z } from "zod";
+import { and, eq, sql } from "drizzle-orm";
+import { packageBookings, packageEnquiries, packageReviews, tourPackages } from "@tripcod/db/schema";
+import type { Env, Variables } from "../types.js";
+import {
+  PackageError, approvedReviews, bookingView, buildQuote, createPackageBooking, createPackagePaymentLink,
+  detailView, loadPackage, searchPackages, CURRENCIES,
+} from "../lib/packages.js";
+import { optionalCustomerId } from "../lib/optional-customer.js";
+
+type Ctx = Context<{ Bindings: Env; Variables: Variables }>;
+
+export const packagePublicRoutes = new Hono<{ Bindings: Env; Variables: Variables }>();
+
+// ── Shared validation (also used by the partner and agent APIs) ──────────────
+
+export const roomSchema = z.object({
+  roomType: z.enum(["SINGLE", "TWIN", "TRIPLE"]),
+  adults: z.number().int().min(1).max(3),
+  childrenWithBed: z.number().int().min(0).max(2).default(0),
+  childrenNoBed: z.number().int().min(0).max(2).default(0),
+  infants: z.number().int().min(0).max(2).default(0),
+});
+
+export const quoteSchema = z.object({
+  currency: z.enum(CURRENCIES).optional(),
+  departureId: z.string().max(64).optional().nullable(),
+  travelDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().nullable(),
+  rooms: z.array(roomSchema).min(1).max(10),
+  addons: z.array(z.object({ addonId: z.string().max(64), quantity: z.number().int().min(1).max(20).optional() })).max(20).optional(),
+  paymentPlan: z.enum(["FULL", "DEPOSIT"]).optional(),
+});
+
+export const travellerSchema = z.object({
+  type: z.enum(["ADULT", "CHILD", "INFANT"]),
+  title: z.string().max(12).optional(),
+  firstName: z.string().trim().min(1).max(80),
+  lastName: z.string().trim().min(1).max(80),
+  dob: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  gender: z.enum(["M", "F"]).optional(),
+  nationality: z.string().length(2).optional(),
+  passportNumber: z.string().max(30).optional(),
+  passportExpiry: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+});
+
+export const contactSchema = z.object({
+  name: z.string().trim().min(2).max(120),
+  email: z.string().trim().email().max(200),
+  phone: z.string().trim().min(7).max(24),
+});
+
+export const enquirySchema = z.object({
+  name: z.string().trim().min(2).max(120),
+  email: z.string().trim().email().max(200),
+  phone: z.string().trim().min(7).max(24),
+  travelMonth: z.string().max(20).optional(),
+  adults: z.number().int().min(1).max(200).default(2),
+  children: z.number().int().min(0).max(100).default(0),
+  budget: z.string().max(80).optional(),
+  message: z.string().max(2000).optional(),
+});
+
+export function packageErrorResponse(c: Ctx, err: unknown) {
+  if (err instanceof PackageError) return c.json({ error: err.message, code: err.code }, err.status);
+  throw err;
+}
+
+export function currencyOf(c: Ctx, requested?: string | null) {
+  const cur = (requested ?? "").toUpperCase();
+  if ((CURRENCIES as readonly string[]).includes(cur)) return cur;
+  const def = c.get("tenant")?.defaultCurrency ?? "INR";
+  return (CURRENCIES as readonly string[]).includes(def) ? def : "INR";
+}
+
+const num = (v: string | undefined) => (v != null && v !== "" && Number.isFinite(Number(v)) ? Number(v) : undefined);
+
+export function searchQuery(c: Ctx) {
+  const q = c.req.query();
+  return {
+    q: q.q?.trim() || undefined, destination: q.destination?.trim() || undefined, category: q.category?.trim() || undefined,
+    month: q.month || undefined, minNights: num(q.minNights), maxNights: num(q.maxNights), minPrice: num(q.minPrice), maxPrice: num(q.maxPrice),
+    currency: currencyOf(c, q.currency), lang: q.lang || null, featured: q.featured === "true",
+    sort: (["recommended", "price_asc", "price_desc", "duration"].includes(q.sort ?? "") ? q.sort : "recommended") as "recommended",
+    page: num(q.page), pageSize: num(q.pageSize),
+  };
+}
+
+// ── Search & media ───────────────────────────────────────────────────────────
+
+packagePublicRoutes.get("/", async (c) => {
+  const result = await searchPackages(c.get("db"), c.get("tenantId"), "B2C", searchQuery(c));
+  c.header("Cache-Control", "public, max-age=60");
+  return c.json(result);
+});
+
+packagePublicRoutes.get("/media/*", async (c) => {
+  const key = c.req.path.replace(/^.*\/media\//, "");
+  if (!/^packages\/[\w-]+\/[\w-]+\/[\w.-]+$/.test(key)) return c.json({ error: "Not found" }, 404);
+  const obj = await c.env.PUBLIC_ASSETS_R2.get(key);
+  if (!obj) return c.json({ error: "Not found" }, 404);
+  return new Response(obj.body as unknown as BodyInit, {
+    headers: { "Content-Type": obj.httpMetadata?.contentType ?? "image/jpeg", "Cache-Control": "public, max-age=604800, immutable" },
+  });
+});
+
+// ── Customer booking page (reference + access token) ─────────────────────────
+
+async function bookingByToken(c: Ctx, reference: string, token: string | undefined) {
+  if (!token || token.length < 20) throw new PackageError("BOOKING_NOT_FOUND", "Booking not found", 404);
+  const [b] = await c.get("db").select().from(packageBookings)
+    .where(and(eq(packageBookings.reference, reference.toUpperCase()), eq(packageBookings.tenantId, c.get("tenantId")), eq(packageBookings.accessToken, token)))
+    .limit(1);
+  if (!b) throw new PackageError("BOOKING_NOT_FOUND", "Booking not found", 404);
+  return b;
+}
+
+packagePublicRoutes.get("/bookings/:reference", async (c) => {
+  try {
+    const b = await bookingByToken(c, c.req.param("reference"), c.req.query("t"));
+    const [pkg] = await c.get("db").select({ slug: tourPackages.slug, heroImage: tourPackages.heroImage, inclusions: tourPackages.inclusions, cancellationPolicy: tourPackages.cancellationPolicy })
+      .from(tourPackages).where(eq(tourPackages.id, b.packageId)).limit(1);
+    c.header("Cache-Control", "no-store");
+    return c.json({ booking: bookingView(b, { includeTravellers: true }), package: pkg ?? null });
+  } catch (err) { return packageErrorResponse(c, err); }
+});
+
+packagePublicRoutes.post("/bookings/:reference/pay", zValidator("json", z.object({ t: z.string().min(20).max(100) })), async (c) => {
+  try {
+    const b = await bookingByToken(c, c.req.param("reference"), c.req.valid("json").t);
+    return c.json(await createPackagePaymentLink(c.env, c.get("db"), b));
+  } catch (err) { return packageErrorResponse(c, err); }
+});
+
+packagePublicRoutes.post("/bookings/:reference/review", zValidator("json", z.object({
+  t: z.string().min(20).max(100), rating: z.number().int().min(1).max(5), title: z.string().max(120).optional(), body: z.string().trim().min(10).max(2000),
+})), async (c) => {
+  try {
+    const body = c.req.valid("json");
+    const b = await bookingByToken(c, c.req.param("reference"), body.t);
+    if (!["CONFIRMED", "COMPLETED"].includes(b.status)) throw new PackageError("REVIEW_NOT_ALLOWED", "You can review a holiday once it is booked", 403);
+    const [existing] = await c.get("db").select({ id: packageReviews.id }).from(packageReviews).where(eq(packageReviews.packageBookingId, b.id)).limit(1);
+    if (existing) throw new PackageError("REVIEW_EXISTS", "You have already reviewed this holiday", 409);
+    await c.get("db").insert(packageReviews).values({
+      tenantId: b.tenantId, packageId: b.packageId, packageBookingId: b.id, authorName: b.contactName.split(" ")[0] ?? b.contactName,
+      rating: body.rating, title: body.title ?? null, body: body.body, status: "PENDING",
+    });
+    return c.json({ ok: true, message: "Thank you! Your review will appear once our team has checked it." }, 201);
+  } catch (err) { return packageErrorResponse(c, err); }
+});
+
+packagePublicRoutes.post("/enquiries", zValidator("json", enquirySchema.extend({ packageId: z.string().max(64).optional() })), async (c) => {
+  const body = c.req.valid("json");
+  let packageId: string | null = null;
+  if (body.packageId) {
+    const [p] = await c.get("db").select({ id: tourPackages.id }).from(tourPackages)
+      .where(and(eq(tourPackages.id, body.packageId), eq(tourPackages.tenantId, c.get("tenantId")))).limit(1);
+    packageId = p?.id ?? null;
+  }
+  const [row] = await c.get("db").insert(packageEnquiries).values({ ...body, packageId, tenantId: c.get("tenantId"), source: "WEB" }).returning({ id: packageEnquiries.id });
+  return c.json({ ok: true, enquiryId: row.id, message: "Thanks! Our holiday team will contact you within one working day." }, 201);
+});
+
+// ── Package detail, quote, book, enquire ─────────────────────────────────────
+
+packagePublicRoutes.get("/:slug", async (c) => {
+  try {
+    const loaded = await loadPackage(c.get("db"), c.get("tenantId"), c.req.param("slug"), "B2C");
+    const reviews = await approvedReviews(c.get("db"), loaded.pkg.id);
+    c.executionCtx.waitUntil(c.get("db").update(tourPackages).set({ viewCount: sql`${tourPackages.viewCount} + 1` }).where(eq(tourPackages.id, loaded.pkg.id)).then(() => {}, () => {}));
+    c.header("Cache-Control", "public, max-age=30");
+    return c.json(detailView(loaded, { currency: currencyOf(c, c.req.query("currency")), lang: c.req.query("lang"), audience: "B2C", reviews }));
+  } catch (err) { return packageErrorResponse(c, err); }
+});
+
+packagePublicRoutes.post("/:slug/quote", zValidator("json", quoteSchema), async (c) => {
+  try {
+    const body = c.req.valid("json");
+    const loaded = await loadPackage(c.get("db"), c.get("tenantId"), c.req.param("slug"), "B2C");
+    const { agentCommission: _a, agentNetAmount: _n, ...quote } = buildQuote(loaded, { ...body, currency: currencyOf(c, body.currency) });
+    return c.json(quote);
+  } catch (err) { return packageErrorResponse(c, err); }
+});
+
+const bookSchema = quoteSchema.extend({
+  contact: contactSchema,
+  travellers: z.array(travellerSchema).max(40).optional(),
+  specialRequests: z.string().max(1000).optional(),
+});
+
+packagePublicRoutes.post("/:slug/book", zValidator("json", bookSchema), async (c) => {
+  try {
+    const body = c.req.valid("json");
+    const db = c.get("db");
+    const loaded = await loadPackage(db, c.get("tenantId"), c.req.param("slug"), "B2C");
+    const { booking } = await createPackageBooking(db, {
+      tenantId: c.get("tenantId"), loaded, channel: "B2C_WEB",
+      quoteInput: { ...body, currency: currencyOf(c, body.currency) },
+      contact: body.contact, travellers: body.travellers, specialRequests: body.specialRequests,
+      userId: await optionalCustomerId(c),
+    });
+    let payment: Awaited<ReturnType<typeof createPackagePaymentLink>> | null = null;
+    let paymentError: string | null = null;
+    try { payment = await createPackagePaymentLink(c.env, db, booking); }
+    catch (err) { paymentError = err instanceof PackageError ? err.message : "Could not start the payment"; }
+    return c.json({
+      booking: bookingView(booking),
+      accessToken: booking.accessToken,
+      bookingUrl: `/holidays/booking/${booking.reference}?t=${booking.accessToken}`,
+      payment, paymentError,
+    }, 201);
+  } catch (err) { return packageErrorResponse(c, err); }
+});
+
+packagePublicRoutes.post("/:slug/enquire", zValidator("json", enquirySchema), async (c) => {
+  try {
+    const loaded = await loadPackage(c.get("db"), c.get("tenantId"), c.req.param("slug"), "B2C");
+    const body = c.req.valid("json");
+    const [row] = await c.get("db").insert(packageEnquiries).values({ ...body, packageId: loaded.pkg.id, tenantId: c.get("tenantId"), source: "WEB" }).returning({ id: packageEnquiries.id });
+    return c.json({ ok: true, enquiryId: row.id, message: "Thanks! Our holiday team will contact you within one working day." }, 201);
+  } catch (err) { return packageErrorResponse(c, err); }
+});
