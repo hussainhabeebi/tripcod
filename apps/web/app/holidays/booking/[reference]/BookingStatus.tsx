@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { useSearchParams } from "next/navigation";
-import { accessTokenKey, formatDate, formatMoney, holidayApi, titleCase, type Booking, type CancellationTier } from "../../lib";
+import { accessTokenKey, docsUrl, formatDate, formatMoney, holidayApi, titleCase, trackConversion, type Booking, type CancellationTier } from "../../lib";
 
 interface Response { booking: Booking; package: { slug: string; heroImage: string | null; inclusions: string[]; cancellationPolicy: CancellationTier[] } | null }
 
@@ -25,6 +25,17 @@ export default function BookingStatus({ reference }: { reference: string }) {
   const [error, setError] = useState("");
   const [waiting, setWaiting] = useState(paymentResult === "success");
   const [paying, setPaying] = useState(false);
+  const [stripeOn, setStripeOn] = useState(false);
+
+  useEffect(() => { holidayApi<{ stripe: boolean }>("/ops/payment-options").then((o) => setStripeOn(Boolean(o.stripe))).catch(() => {}); }, []);
+
+  // Purchase conversion, once per booking, after a successful payment.
+  useEffect(() => {
+    if (!data || paymentResult !== "success" || data.booking.status === "HELD") return;
+    const key = `tripcod_hol_purchase_${data.booking.reference}_${data.booking.paidAmount}`;
+    try { if (localStorage.getItem(key)) return; localStorage.setItem(key, "1"); } catch {}
+    trackConversion("Purchase", { id: data.booking.reference, name: data.booking.packageTitle, value: data.booking.paidAmount, currency: data.booking.currency });
+  }, [data, paymentResult]);
 
   useEffect(() => {
     let t = params.get("t");
@@ -59,11 +70,12 @@ export default function BookingStatus({ reference }: { reference: string }) {
     return () => { cancelled = true; clearTimeout(timer); };
   }, [token, reference, paymentResult]);
 
-  async function pay() {
+  async function pay(method: "NOMOD" | "STRIPE" = "NOMOD") {
     if (!token) return;
     setPaying(true); setError("");
     try {
-      const res = await holidayApi<{ paymentUrl: string }>(`/bookings/${encodeURIComponent(reference)}/pay`, { method: "POST", body: JSON.stringify({ t: token }) });
+      const path = method === "STRIPE" ? `/ops/bookings/${encodeURIComponent(reference)}/pay-stripe` : `/bookings/${encodeURIComponent(reference)}/pay`;
+      const res = await holidayApi<{ paymentUrl: string }>(path, { method: "POST", body: JSON.stringify({ t: token }) });
       window.location.assign(res.paymentUrl);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Could not start the payment");
@@ -108,9 +120,12 @@ export default function BookingStatus({ reference }: { reference: string }) {
             {b.status === "HELD" && b.holdExpiresAt && <div><dt>Seats held until</dt><dd>{new Date(b.holdExpiresAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</dd></div>}
           </dl>
           {due && (b.status === "HELD" || b.status === "CONFIRMED") && (
-            <button type="button" className="tc-btn tc-btn-amber hol-btn-block" onClick={pay} disabled={paying || waiting}>
-              {paying ? "Opening secure payment…" : `Pay ${due.kind === "DEPOSIT" ? "deposit " : due.kind === "BALANCE" ? "balance " : ""}${formatMoney(due.amount, b.currency)}`}
-            </button>
+            <>
+              <button type="button" className="tc-btn tc-btn-amber hol-btn-block" onClick={() => pay("NOMOD")} disabled={paying || waiting}>
+                {paying ? "Opening secure payment…" : `Pay ${due.kind === "DEPOSIT" ? "deposit " : due.kind === "BALANCE" ? "balance " : ""}${formatMoney(due.amount, b.currency)}`}
+              </button>
+              {stripeOn && <button type="button" className="tc-btn hol-btn-ghost hol-btn-block" onClick={() => pay("STRIPE")} disabled={paying || waiting}>Pay by international card (Stripe)</button>}
+            </>
           )}
           {b.status === "EXPIRED" && data.package && <a className="tc-btn tc-btn-dark hol-btn-block" href={`/holidays/${data.package.slug}`}>Book again</a>}
           {error && <div className="hol-alert" role="alert">{error}</div>}
@@ -144,7 +159,21 @@ export default function BookingStatus({ reference }: { reference: string }) {
           <p className="hol-fine">Need a change or cancellation? <a href="/support">Contact support</a> with reference {b.reference}.</p>
         </section>
 
+        {token && (
+          <section className="hol-panel" aria-labelledby="docs">
+            <h2 id="docs">Travel documents</h2>
+            <div className="hol-docs">
+              {(b.status === "CONFIRMED" || b.status === "COMPLETED") && <a className="tc-btn hol-btn-ghost" href={docsUrl(b.reference, "voucher", token)} target="_blank" rel="noopener">Voucher</a>}
+              {b.paidAmount > 0 && <a className="tc-btn hol-btn-ghost" href={docsUrl(b.reference, "invoice", token)} target="_blank" rel="noopener">Invoice</a>}
+              <a className="tc-btn hol-btn-ghost" href={docsUrl(b.reference, "itinerary", token)} target="_blank" rel="noopener">Itinerary</a>
+            </div>
+            <p className="hol-fine">Open a document and use Print → Save as PDF. Pages you open here stay available offline on this device.</p>
+          </section>
+        )}
+
         {(b.status === "CONFIRMED" || b.status === "COMPLETED") && token && <ReviewForm reference={b.reference} token={token} />}
+
+        {token && <PrivacyPanel booking={b} token={token} onChanged={(m) => setData((d) => (d ? { ...d, booking: { ...d.booking, ...m } } : d))} />}
       </div>
 
       {data.package && <p><a className="text-link" href={`/holidays/${data.package.slug}`}>View the full itinerary →</a></p>}
@@ -191,6 +220,62 @@ function ReviewForm({ reference, token }: { reference: string; token: string }) 
           <button className="tc-btn tc-btn-dark" type="submit" disabled={state === "sending"}>{state === "sending" ? "Sending…" : "Submit review"}</button>
         </form>
       )}
+    </section>
+  );
+}
+
+function PrivacyPanel({ booking, token, onChanged }: { booking: Booking & { marketingOptIn?: boolean }; token: string; onChanged: (patch: Partial<Booking>) => void }) {
+  const [msg, setMsg] = useState("");
+  const [err, setErr] = useState("");
+  const [optIn, setOptIn] = useState<boolean | null>(null);
+  const [confirming, setConfirming] = useState(false);
+  const ref = encodeURIComponent(booking.reference);
+  const canDelete = ["CANCELLED", "EXPIRED", "COMPLETED"].includes(booking.status) && booking.paymentStatus !== "REFUND_PENDING";
+
+  async function exportData() {
+    setErr("");
+    try {
+      const data = await holidayApi<unknown>(`/ops/privacy/${ref}/export?t=${encodeURIComponent(token)}`);
+      const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: "application/json" }));
+      const a = document.createElement("a"); a.href = url; a.download = `tripcod-${booking.reference}-my-data.json`; a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (e) { setErr(e instanceof Error ? e.message : "Could not export your data"); }
+  }
+  async function setMarketing(v: boolean) {
+    setErr("");
+    try {
+      await holidayApi(`/ops/privacy/${ref}/marketing`, { method: "POST", body: JSON.stringify({ t: token, optIn: v }) });
+      setOptIn(v); setMsg(v ? "You'll receive holiday offers." : "You won't receive marketing messages.");
+    } catch (e) { setErr(e instanceof Error ? e.message : "Could not update your choice"); }
+  }
+  async function del() {
+    setErr("");
+    try {
+      const r = await holidayApi<{ message: string }>(`/ops/privacy/${ref}/delete`, { method: "POST", body: JSON.stringify({ t: token, confirm: true }) });
+      setMsg(r.message); setConfirming(false);
+      onChanged({ contact: { name: "Deleted", email: "", phone: "" }, travellers: [], specialRequests: null });
+    } catch (e) { setErr(e instanceof Error ? e.message : "Could not delete your data"); setConfirming(false); }
+  }
+
+  return (
+    <section className="hol-panel" aria-labelledby="priv">
+      <h2 id="priv">Your data &amp; privacy</h2>
+      <div className="hol-docs">
+        <button type="button" className="tc-btn hol-btn-ghost" onClick={exportData}>Download my data</button>
+        <button type="button" className="tc-btn hol-btn-ghost" onClick={() => setMarketing(!(optIn ?? booking.marketingOptIn ?? false))}>
+          {(optIn ?? booking.marketingOptIn) ? "Stop holiday offers" : "Send me holiday offers"}
+        </button>
+        {canDelete && !confirming && <button type="button" className="tc-btn hol-btn-ghost" onClick={() => setConfirming(true)}>Delete my personal data</button>}
+      </div>
+      {confirming && (
+        <div className="hol-note" role="alertdialog" aria-label="Confirm deletion">
+          This removes names, contact details and passport data from this booking. It cannot be undone. The booking amounts stay in our accounts, without your personal details.
+          <div className="hol-docs"><button type="button" className="tc-btn tc-btn-dark" onClick={del}>Yes, delete</button><button type="button" className="tc-btn hol-btn-ghost" onClick={() => setConfirming(false)}>Cancel</button></div>
+        </div>
+      )}
+      {!canDelete && <p className="hol-fine">You can delete your personal data after the trip, or once the booking is cancelled.</p>}
+      {msg && <div className="hol-success" role="status">{msg}</div>}
+      {err && <div className="hol-alert" role="alert">{err}</div>}
     </section>
   );
 }

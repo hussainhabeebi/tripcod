@@ -1,11 +1,13 @@
 import type { Metadata } from "next";
 import { Suspense } from "react";
 import HolidaysBrowser from "./HolidaysBrowser";
+import { holidayAlternates } from "./lib";
 
 export const metadata: Metadata = {
   title: "Holiday Packages — Tripcod Travel Solutions",
   description: "Handpicked holiday packages with fixed departures, flexible dates and tailor-made trips. Clear prices, inclusions and cancellation terms.",
   openGraph: { title: "Holiday Packages — Tripcod", description: "Handpicked holiday packages with clear prices and inclusions." },
+  alternates: holidayAlternates("/holidays", "en"),
 };
 
 export default function HolidaysPage() {

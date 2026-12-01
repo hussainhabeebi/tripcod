@@ -23,6 +23,8 @@ export interface PackageDetail extends Omit<PackageSummary, "netFromPrice"> {
   departures: Departure[];
   prices: { currency: string; roomType: RoomType; adult: number; childWithBed: number; childNoBed: number; infant: number }[];
   addons: { id: string; name: string; description: string | null; pricing: "PER_PERSON" | "PER_BOOKING"; price: number | null }[];
+  hotelTiers?: { code: string; name: string; description: string | null; supplementPerPerson: number }[];
+  offers?: string[];
 }
 
 export interface QuoteLine { label: string; quantity: number; unitPrice: number; amount: number; kind: string }
@@ -32,6 +34,7 @@ export interface Quote {
   lines: QuoteLine[]; subtotal: number; tax: number; total: number;
   paymentPlan: "FULL" | "DEPOSIT"; depositAmount: number; dueNow: number; balanceDueDate: string | null;
   agentCommission: number; agentNetAmount: number;
+  discountAmount?: number; promoCode?: string | null; hotelTier?: string | null; tcsAmount?: number; appliedRules?: string[];
 }
 
 export interface Traveller { type: "ADULT" | "CHILD" | "INFANT"; title?: string; firstName: string; lastName: string }
@@ -45,6 +48,7 @@ export interface PackageBooking {
   nextPayment: { kind: "FULL" | "DEPOSIT" | "BALANCE"; amount: number } | null;
   holdExpiresAt: string | null; contact: { name: string; email: string; phone: string }; specialRequests: string | null;
   travellers?: Traveller[]; cancelReason: string | null; createdAt: string;
+  promoCode?: string | null; discountAmount?: number; hotelTier?: string | null; tcsAmount?: number;
 }
 
 export interface PaymentLink { paymentId: string; paymentUrl: string; amount: number; currency: string; kind: string }

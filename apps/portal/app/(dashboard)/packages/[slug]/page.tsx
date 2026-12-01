@@ -129,6 +129,9 @@ function BookingForm({ pkg, currency, onBooked }: { pkg: PackageDetail; currency
   const [contact, setContact] = useState({ name: "", email: "", phone: "" });
   const [requests, setRequests] = useState("");
   const [payWith, setPayWith] = useState<"WALLET" | "LINK">("WALLET");
+  const [hotelTier, setHotelTier] = useState("");
+  const [promoInput, setPromoInput] = useState("");
+  const [promoCode, setPromoCode] = useState("");
   const [quote, setQuote] = useState<Quote | null>(null);
   const [quoteErr, setQuoteErr] = useState("");
   const [quoting, setQuoting] = useState(false);
@@ -160,7 +163,9 @@ function BookingForm({ pkg, currency, onBooked }: { pkg: PackageDetail; currency
     rooms,
     addons: Object.entries(addons).filter(([, q]) => q > 0).map(([addonId, quantity]) => ({ addonId, quantity })),
     paymentPlan: plan,
-  }), [currency, pkg.type, departureId, travelDate, rooms, addons, plan]);
+    ...(hotelTier ? { hotelTier } : {}),
+    ...(promoCode ? { promoCode } : {}),
+  }), [currency, pkg.type, departureId, travelDate, rooms, addons, plan, hotelTier, promoCode]);
 
   const ready = pkg.type === "FIXED_DEPARTURE" ? !!departureId : !!travelDate;
 
@@ -287,6 +292,25 @@ function BookingForm({ pkg, currency, onBooked }: { pkg: PackageDetail; currency
         </div>
       )}
 
+      {(pkg.hotelTiers?.length ?? 0) > 0 && (
+        <label className="f">Hotel category
+          <select value={hotelTier} onChange={(e) => setHotelTier(e.target.value)}>
+            <option value="">Standard (as in the itinerary)</option>
+            {pkg.hotelTiers!.map((t) => <option key={t.code} value={t.code}>{t.name} · +{money(t.supplementPerPerson, currency)} per person</option>)}
+          </select>
+        </label>
+      )}
+
+      <div className="f">Promo code
+        <div className="row" style={{ flexWrap: "nowrap" }}>
+          <input className="in" value={promoInput} maxLength={40} placeholder="Optional" onChange={(e) => setPromoInput(e.target.value.toUpperCase())} style={{ flex: 1 }} />
+          {promoCode
+            ? <button type="button" className="btn sm" onClick={() => { setPromoCode(""); setPromoInput(""); }}>Remove</button>
+            : <button type="button" className="btn sm" disabled={!promoInput.trim()} onClick={() => setPromoCode(promoInput.trim())}>Apply</button>}
+        </div>
+        {promoCode && quote && quote.promoCode === promoCode && <span className="small" style={{ color: "var(--ok, #166534)" }}>{promoCode} applied: − {money(quote.discountAmount ?? 0, quote.currency)}</span>}
+      </div>
+
       {pkg.payment.allowDeposit && (
         <label className="f">Payment
           <select value={plan} onChange={(e) => setPlan(e.target.value as "FULL" | "DEPOSIT")}>
@@ -309,6 +333,7 @@ function BookingForm({ pkg, currency, onBooked }: { pkg: PackageDetail; currency
                     <tr><td><b>Net payable</b></td><td className="num"><b>{money(quote.agentNetAmount, quote.currency)}</b></td></tr>
                     {quote.paymentPlan === "DEPOSIT" && <tr><td className="small">Due now (deposit)</td><td className="num small"><b>{money(quote.dueNow, quote.currency)}</b></td></tr>}
                   </tbody></table>
+                  {(quote.appliedRules?.length ?? 0) > 0 && <p className="muted small" style={{ margin: 0 }}>Offers applied: {quote.appliedRules!.join(", ")}</p>}
                   {quote.paymentPlan === "DEPOSIT" && quote.balanceDueDate && <p className="muted small" style={{ margin: 0 }}>Balance {money(quote.agentNetAmount - quote.dueNow, quote.currency)} due by {fmtDay(quote.balanceDueDate)}.</p>}
                 </div>
               )}

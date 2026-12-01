@@ -1,8 +1,10 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import Turnstile, { turnstileEnabled } from "../../Turnstile";
 import {
-  ROOM_BEDS, ROOM_LABEL, accessTokenKey, addDaysIso, availabilityLabel, defaultRoom, formatDate, formatMoney, holidayApi, roomProblem,
+  HolidayApiError, NATIONALITIES, ROOM_BEDS, ROOM_LABEL, accessTokenKey, addDaysIso, affiliateCode, availabilityLabel, defaultRoom, formatDate, formatMoney,
+  holidayApi, roomProblem, trackConversion, trackEvent, withLang,
   type Booking, type PackageDetail, type Quote, type RoomSelection, type RoomType, type Traveller,
 } from "../../lib";
 
@@ -11,6 +13,7 @@ interface Contact { name: string; email: string; phone: string }
 interface Saved {
   departureId: string; travelDate: string; rooms: RoomSelection[]; addons: Record<string, number>;
   travellers: Traveller[]; contact: Contact; specialRequests: string; paymentPlan: "FULL" | "DEPOSIT"; step: Step;
+  hotelTier?: string; promoCode?: string; nationality?: string; marketingOptIn?: boolean;
 }
 
 const STEP_LABEL: Record<Step, string> = { trip: "Dates & rooms", extras: "Extras", travellers: "Travellers", review: "Review & pay" };
@@ -28,25 +31,42 @@ function Counter({ label, hint, value, min, max, onChange }: { label: string; hi
   );
 }
 
-export default function BookFlow({ pkg, initialDeparture, initialDate }: { pkg: PackageDetail; initialDeparture: string | null; initialDate: string | null }) {
+export default function BookFlow({ pkg, initialDeparture, initialDate, initialRooms, lang }: { pkg: PackageDetail; initialDeparture: string | null; initialDate: string | null; initialRooms?: RoomSelection[] | null; lang?: string }) {
   const storageKey = `tripcod_hol_book_${pkg.slug}`;
   const fixed = pkg.type === "FIXED_DEPARTURE";
   const minDate = addDaysIso(pkg.booking.minAdvanceDays);
   const roomTypes = useMemo(() => (["TWIN", "SINGLE", "TRIPLE"] as RoomType[]).filter((t) => pkg.prices.some((p) => p.roomType === t)), [pkg.prices]);
   const addons = pkg.addons.filter((a) => a.price != null);
-  const steps: Step[] = addons.length ? ["trip", "extras", "travellers", "review"] : ["trip", "travellers", "review"];
+  const tiers = pkg.hotelTiers ?? [];
+  const steps: Step[] = addons.length || tiers.length ? ["trip", "extras", "travellers", "review"] : ["trip", "travellers", "review"];
 
   const firstOpen = pkg.departures.find((d) => d.availability === "AVAILABLE" || d.availability === "FEW_LEFT");
   const [s, setS] = useState<Saved>(() => ({
     departureId: initialDeparture && pkg.departures.some((d) => d.id === initialDeparture) ? initialDeparture : firstOpen?.id ?? "",
     travelDate: initialDate && initialDate >= minDate ? initialDate : "",
-    rooms: [defaultRoom(roomTypes[0] ?? "TWIN")], addons: {}, travellers: [],
+    rooms: initialRooms?.length ? initialRooms : [defaultRoom(roomTypes[0] ?? "TWIN")], addons: {}, travellers: [],
     contact: { name: "", email: "", phone: "" }, specialRequests: "", paymentPlan: "FULL", step: "trip",
   }));
   const [quote, setQuote] = useState<Quote | null>(null);
   const [quoting, setQuoting] = useState(false);
   const [error, setError] = useState("");
   const [paying, setPaying] = useState(false);
+  const [promoInput, setPromoInput] = useState("");
+  const [promoMsg, setPromoMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [consent, setConsent] = useState(false);
+  const [token, setToken] = useState("");
+  const [tsReset, setTsReset] = useState(0);
+  const [payOptions, setPayOptions] = useState<{ nomod: boolean; stripe: boolean }>({ nomod: true, stripe: false });
+  const [payMethod, setPayMethod] = useState<"NOMOD" | "STRIPE">("NOMOD");
+  const quotedOnce = useRef(false);
+
+  useEffect(() => {
+    trackEvent("BOOK_START", pkg.slug);
+    holidayApi<{ nomod: boolean; stripe: boolean }>("/ops/payment-options").then((o) => {
+      setPayOptions(o);
+      if (!o.nomod && o.stripe) setPayMethod("STRIPE");
+    }).catch(() => {});
+  }, [pkg.slug]);
   const restored = useRef(false);
   const headingRef = useRef<HTMLHeadingElement>(null);
 
@@ -60,6 +80,7 @@ export default function BookFlow({ pkg, initialDeparture, initialDate }: { pkg: 
           ...saved,
           departureId: initialDeparture && pkg.departures.some((d) => d.id === initialDeparture) ? initialDeparture : saved.departureId || cur.departureId,
           travelDate: initialDate || saved.travelDate,
+          rooms: initialRooms?.length ? initialRooms : saved.rooms,
           step: saved.step === "review" ? "travellers" : saved.step,
         }));
       }
@@ -106,24 +127,48 @@ export default function BookFlow({ pkg, initialDeparture, initialDate }: { pkg: 
       : roomErrors.find(Boolean) ?? (pax < pkg.booking.minPax ? `This holiday needs at least ${pkg.booking.minPax} travellers.`
         : pax > pkg.booking.maxPax ? `At most ${pkg.booking.maxPax} travellers per booking. Send us an enquiry for larger groups.` : null);
 
-  const quoteBody = (plan = s.paymentPlan) => ({
+  const quoteBody = (plan = s.paymentPlan, promo = s.promoCode) => ({
     currency: pkg.currency,
     ...(fixed ? { departureId: s.departureId } : { travelDate: s.travelDate }),
     rooms: s.rooms,
     addons: Object.entries(s.addons).filter(([, q]) => q > 0).map(([addonId, quantity]) => ({ addonId, quantity })),
     paymentPlan: plan,
+    ...(s.hotelTier ? { hotelTier: s.hotelTier } : {}),
+    ...(promo ? { promoCode: promo } : {}),
   });
 
-  async function fetchQuote(plan = s.paymentPlan) {
+  async function fetchQuote(plan = s.paymentPlan, promo = s.promoCode) {
     setQuoting(true); setError("");
     try {
-      const q = await holidayApi<Quote>(`/${encodeURIComponent(pkg.slug)}/quote`, { method: "POST", body: JSON.stringify(quoteBody(plan)) });
+      const q = await holidayApi<Quote>(`/${encodeURIComponent(pkg.slug)}/quote`, { method: "POST", body: JSON.stringify(quoteBody(plan, promo)) });
       setQuote(q);
+      if (!quotedOnce.current) { quotedOnce.current = true; trackEvent("QUOTE", pkg.slug); }
       return q;
     } catch (e) {
+      // A promo code that stopped working should not block the booking.
+      if (e instanceof HolidayApiError && e.code === "PROMO_INVALID" && promo) {
+        update({ promoCode: "" });
+        setPromoMsg({ ok: false, text: e.message });
+        return fetchQuote(plan, "");
+      }
       setError(e instanceof Error ? e.message : "Could not price this selection");
       return null;
     } finally { setQuoting(false); }
+  }
+
+  async function applyPromo() {
+    const code = promoInput.trim().toUpperCase();
+    if (!code || !quote) return;
+    setPromoMsg(null);
+    try {
+      const r = await holidayApi<{ valid: boolean; message: string }>("/ops/promo/check", {
+        method: "POST", body: JSON.stringify({ code, slug: pkg.slug, currency: pkg.currency, pax, amount: quote.subtotal }),
+      });
+      if (!r.valid) { setPromoMsg({ ok: false, text: r.message }); return; }
+      update({ promoCode: code });
+      const q = await fetchQuote(s.paymentPlan, code);
+      if (q?.promoCode) setPromoMsg({ ok: true, text: `${code} applied: you save ${formatMoney(q.discountAmount ?? 0, q.currency)}` });
+    } catch (e) { setPromoMsg({ ok: false, text: e instanceof Error ? e.message : "Could not check that code" }); }
   }
 
   function go(step: Step) {
@@ -157,7 +202,10 @@ export default function BookFlow({ pkg, initialDeparture, initialDate }: { pkg: 
   }
 
   async function pay() {
+    if (!consent) { setError("Please accept the booking terms and privacy notice to continue."); return; }
+    if (turnstileEnabled && !token) { setError("Please complete the security check."); return; }
     setPaying(true); setError("");
+    trackConversion("InitiateCheckout", { id: pkg.id, name: pkg.title, value: quote?.dueNow, currency: quote?.currency });
     try {
       const res = await holidayApi<{ booking: Booking; accessToken: string; bookingUrl: string; payment: { paymentUrl: string } | null; paymentError: string | null }>(
         `/${encodeURIComponent(pkg.slug)}/book`,
@@ -168,14 +216,27 @@ export default function BookFlow({ pkg, initialDeparture, initialDate }: { pkg: 
             contact: { name: s.contact.name.trim(), email: s.contact.email.trim(), phone: s.contact.phone.trim() },
             travellers: s.travellers.map((t) => ({ type: t.type, ...(t.title ? { title: t.title } : {}), firstName: t.firstName.trim(), lastName: t.lastName.trim() })),
             ...(s.specialRequests.trim() ? { specialRequests: s.specialRequests.trim() } : {}),
+            ...(s.nationality ? { nationality: s.nationality } : {}),
+            ...(affiliateCode() ? { affiliateCode: affiliateCode() } : {}),
+            marketingOptIn: Boolean(s.marketingOptIn), consent: true,
+            ...(token ? { turnstileToken: token } : {}),
           }),
         },
       );
       try { localStorage.setItem(accessTokenKey(res.booking.reference), res.accessToken); sessionStorage.removeItem(storageKey); } catch {}
-      window.location.assign(res.payment?.paymentUrl ?? res.bookingUrl);
+      const bookingPage = withLang(res.bookingUrl, lang);
+      if (payMethod === "STRIPE") {
+        try {
+          const st = await holidayApi<{ paymentUrl: string }>(`/ops/bookings/${encodeURIComponent(res.booking.reference)}/pay-stripe`, { method: "POST", body: JSON.stringify({ t: res.accessToken }) });
+          window.location.assign(st.paymentUrl);
+        } catch { window.location.assign(bookingPage); }
+        return;
+      }
+      window.location.assign(res.payment?.paymentUrl ?? bookingPage);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Could not create your booking");
       setPaying(false);
+      setTsReset((n) => n + 1);
     }
   }
 
@@ -250,7 +311,25 @@ export default function BookFlow({ pkg, initialDeparture, initialDate }: { pkg: 
             </>
           )}
 
-          {s.step === "extras" && (
+          {s.step === "extras" && tiers.length > 0 && (
+            <section className="hol-panel" aria-labelledby="hc">
+              <h2 id="hc">Hotel category</h2>
+              <div className="hol-plans" role="radiogroup" aria-label="Hotel category">
+                <label className={`hol-plan${!s.hotelTier ? " is-on" : ""}`}>
+                  <input type="radio" name="tier" checked={!s.hotelTier} onChange={() => update({ hotelTier: "" })} />
+                  <strong>Standard</strong><span>Hotels as listed in the itinerary · included</span>
+                </label>
+                {tiers.map((t) => (
+                  <label key={t.code} className={`hol-plan${s.hotelTier === t.code ? " is-on" : ""}`}>
+                    <input type="radio" name="tier" checked={s.hotelTier === t.code} onChange={() => update({ hotelTier: t.code })} />
+                    <strong>{t.name}</strong><span>{t.description ? `${t.description} · ` : ""}+{formatMoney(t.supplementPerPerson, pkg.currency)} per person × {pax}</span>
+                  </label>
+                ))}
+              </div>
+            </section>
+          )}
+
+          {s.step === "extras" && addons.length > 0 && (
             <section className="hol-panel" aria-labelledby="ex">
               <h2 id="ex">Make it yours</h2>
               <p className="hol-muted">Optional extras, priced for your group.</p>
@@ -300,6 +379,12 @@ export default function BookFlow({ pkg, initialDeparture, initialDate }: { pkg: 
                   <label><span>Full name</span><input value={s.contact.name} autoComplete="name" onChange={(e) => update({ contact: { ...s.contact, name: e.target.value } })} /></label>
                   <label><span>Email</span><input type="email" value={s.contact.email} autoComplete="email" onChange={(e) => update({ contact: { ...s.contact, email: e.target.value } })} /></label>
                   <label><span>Phone / WhatsApp</span><input type="tel" value={s.contact.phone} autoComplete="tel" onChange={(e) => update({ contact: { ...s.contact, phone: e.target.value } })} /></label>
+                  <label><span>Lead traveller&apos;s nationality</span>
+                    <select value={s.nationality ?? ""} onChange={(e) => update({ nationality: e.target.value })}>
+                      <option value="">Choose (for visa guidance)</option>
+                      {NATIONALITIES.map(([c, n]) => <option key={c} value={c}>{n}</option>)}
+                    </select>
+                  </label>
                   <label className="hol-span-2"><span>Special requests (optional)</span><textarea rows={3} maxLength={1000} value={s.specialRequests} onChange={(e) => update({ specialRequests: e.target.value })} placeholder="Dietary needs, celebrations, room preferences…" /></label>
                 </div>
               </section>
@@ -316,8 +401,24 @@ export default function BookFlow({ pkg, initialDeparture, initialDate }: { pkg: 
                       <tr key={i}><td>{l.label}{l.quantity > 1 && l.kind !== "TAX" ? <small> × {l.quantity}</small> : null}</td><td>{formatMoney(l.amount, quote.currency)}</td></tr>
                     ))}
                   </tbody>
-                  <tfoot><tr><th scope="row">Total</th><td>{formatMoney(quote.total, quote.currency)}</td></tr></tfoot>
+                  <tfoot><tr><th scope="row">Total</th><td aria-live="polite">{formatMoney(quote.total, quote.currency)}</td></tr></tfoot>
                 </table>
+                {(quote.appliedRules?.length ?? 0) > 0 && <p className="hol-fine">Offers applied automatically: {quote.appliedRules!.join(", ")}.</p>}
+                {(quote.tcsAmount ?? 0) > 0 && <p className="hol-fine">TCS is collected under Indian tax rules and can be claimed back in your income-tax return.</p>}
+                <div className="hol-promo">
+                  <label htmlFor="hol-promo"><span>Promo code</span></label>
+                  {s.promoCode ? (
+                    <div className="hol-promo-row"><span className="hol-tag">{s.promoCode}</span>
+                      <button type="button" className="hol-link-btn" onClick={() => { update({ promoCode: "" }); setPromoMsg(null); setPromoInput(""); void fetchQuote(s.paymentPlan, ""); }}>Remove</button></div>
+                  ) : (
+                    <div className="hol-promo-row">
+                      <input id="hol-promo" value={promoInput} maxLength={40} autoCapitalize="characters" onChange={(e) => setPromoInput(e.target.value.toUpperCase())}
+                        onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); void applyPromo(); } }} />
+                      <button type="button" className="tc-btn hol-btn-ghost" onClick={applyPromo} disabled={!promoInput.trim() || quoting}>Apply</button>
+                    </div>
+                  )}
+                  {promoMsg && <p className={promoMsg.ok ? "hol-ok-text" : "hol-field-error"} role="status">{promoMsg.text}</p>}
+                </div>
               </section>
               {depositPossible && (
                 <section className="hol-panel" aria-labelledby="plan">
@@ -349,6 +450,32 @@ export default function BookFlow({ pkg, initialDeparture, initialDate }: { pkg: 
                 <ul className="hol-plain">{s.travellers.map((t, i) => <li key={i}>{[t.title, t.firstName, t.lastName].filter(Boolean).join(" ")} <small className="hol-muted">({t.type.toLowerCase()})</small></li>)}</ul>
                 <p className="hol-muted">Confirmation goes to {s.contact.email}.</p>
               </section>
+              {payOptions.stripe && payOptions.nomod && (
+                <section className="hol-panel" aria-labelledby="pm">
+                  <h2 id="pm">Payment method</h2>
+                  <div className="hol-plans" role="radiogroup" aria-label="Payment method">
+                    <label className={`hol-plan${payMethod === "NOMOD" ? " is-on" : ""}`}>
+                      <input type="radio" name="pm" checked={payMethod === "NOMOD"} onChange={() => setPayMethod("NOMOD")} />
+                      <strong>Card, Apple Pay, Google Pay</strong><span>Also Tabby / Tamara instalments where available</span>
+                    </label>
+                    <label className={`hol-plan${payMethod === "STRIPE" ? " is-on" : ""}`}>
+                      <input type="radio" name="pm" checked={payMethod === "STRIPE"} onChange={() => setPayMethod("STRIPE")} />
+                      <strong>International card</strong><span>Visa, Mastercard, Amex issued outside India and the UAE (Stripe)</span>
+                    </label>
+                  </div>
+                </section>
+              )}
+              <section className="hol-panel hol-consent" aria-label="Terms and privacy">
+                <label className="hol-check">
+                  <input type="checkbox" checked={consent} onChange={(e) => setConsent(e.target.checked)} required aria-required="true" />
+                  <span>I accept the <a href={`/holidays/${pkg.slug}#cx`} target="_blank" rel="noopener noreferrer">package terms and cancellation policy</a>, the <a href="/terms" target="_blank" rel="noopener noreferrer">booking terms</a> and the <a href="/privacy" target="_blank" rel="noopener noreferrer">privacy notice</a>.</span>
+                </label>
+                <label className="hol-check">
+                  <input type="checkbox" checked={Boolean(s.marketingOptIn)} onChange={(e) => update({ marketingOptIn: e.target.checked })} />
+                  <span>Send me holiday offers by email and WhatsApp (optional, unsubscribe any time).</span>
+                </label>
+                <Turnstile onToken={setToken} action="book" resetKey={tsReset} />
+              </section>
             </>
           )}
 
@@ -359,7 +486,7 @@ export default function BookFlow({ pkg, initialDeparture, initialDate }: { pkg: 
             {s.step !== "review" ? (
               <button type="button" className="tc-btn tc-btn-dark" onClick={next} disabled={quoting}>{quoting ? "Checking price…" : "Continue"}</button>
             ) : (
-              <button type="button" className="tc-btn tc-btn-amber" onClick={pay} disabled={paying || quoting || !quote}>
+              <button type="button" className="tc-btn tc-btn-amber" onClick={pay} disabled={paying || quoting || !quote || !consent}>
                 {paying ? "Holding your seats…" : `Pay ${quote ? formatMoney(quote.dueNow, quote.currency) : ""} securely`}
               </button>
             )}

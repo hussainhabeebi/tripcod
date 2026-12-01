@@ -1,12 +1,15 @@
 "use client";
 
 import { useState } from "react";
-import { holidayApi } from "./lib";
+import Turnstile from "./Turnstile";
+import { holidayApi, trackEvent } from "./lib";
 
 export default function EnquiryForm({ packageSlug, packageTitle }: { packageSlug?: string; packageTitle?: string }) {
   const [state, setState] = useState<"idle" | "sending" | "done">("idle");
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
+  const [token, setToken] = useState("");
+  const [reset, setReset] = useState(0);
 
   async function submit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -19,13 +22,16 @@ export default function EnquiryForm({ packageSlug, packageTitle }: { packageSlug
         travelMonth: s("travelMonth") || undefined, budget: s("budget") || undefined,
         adults: Math.max(1, Number(s("adults")) || 1), children: Math.max(0, Number(s("children")) || 0),
         message: s("message") || undefined,
+        ...(token ? { turnstileToken: token } : {}),
       };
       const res = await holidayApi<{ message?: string }>(packageSlug ? `/${encodeURIComponent(packageSlug)}/enquire` : "/enquiries", { method: "POST", body: JSON.stringify(body) });
       setMessage(res.message ?? "Thanks! Our holiday team will contact you shortly.");
       setState("done");
+      trackEvent("ENQUIRY", packageSlug);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not send your enquiry");
       setState("idle");
+      setReset((n) => n + 1);
     }
   }
 
@@ -45,6 +51,7 @@ export default function EnquiryForm({ packageSlug, packageTitle }: { packageSlug
         <label className="hol-span-2"><span>Budget (optional)</span><input name="budget" maxLength={80} placeholder="e.g. ₹1.5L for the family" /></label>
         <label className="hol-span-2"><span>What would you like?</span><textarea name="message" rows={3} maxLength={2000} placeholder={packageTitle ? `Dates, hotel preference or changes to ${packageTitle}` : "Destination, number of nights, hotel category, departure city…"} /></label>
       </div>
+      <Turnstile onToken={setToken} action="enquiry" resetKey={reset} />
       {error && <div className="hol-alert" role="alert">{error}</div>}
       <button className="tc-btn tc-btn-dark hol-btn-block" type="submit" disabled={state === "sending"}>{state === "sending" ? "Sending…" : "Send enquiry"}</button>
       <p className="hol-fine">No payment details needed. We reply within one working day.</p>

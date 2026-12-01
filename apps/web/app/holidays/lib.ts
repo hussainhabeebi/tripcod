@@ -36,17 +36,24 @@ export interface PackageDetail extends PackageSummary {
   departures: Departure[];
   prices: { currency: string; roomType: RoomType; adult: number; childWithBed: number; childNoBed: number; infant: number }[];
   addons: { id: string; name: string; description: string | null; pricing: "PER_PERSON" | "PER_BOOKING"; price: number | null }[];
-  reviews: { id: string; authorName: string; rating: number; title: string | null; body: string; createdAt: string }[];
+  reviews: { id: string; authorName: string; rating: number; title: string | null; body: string; createdAt: string; verified?: boolean }[];
+  taxMode?: "NONE" | "GST_INDIA" | "VAT_UAE"; tcsApplicable?: boolean; tcsPercent?: number;
+  hotelTiers?: HotelTierOption[];
+  visa?: { rules: { nationalities: string[]; requirement: string; note?: string; includedInPackage?: boolean }[]; defaultNote: string | null };
+  offers?: string[];
+  aiReviewSummary?: { text: string; pros: string[]; cons: string[]; updatedAt: string; reviewCount: number } | null;
 }
+export interface HotelTierOption { code: string; name: string; description: string | null; supplementPerPerson: number }
 
 export interface RoomSelection { roomType: RoomType; adults: number; childrenWithBed: number; childrenNoBed: number; infants: number }
-export interface QuoteLine { label: string; quantity: number; unitPrice: number; amount: number; kind: "BASE" | "ADDON" | "TAX" | "DISCOUNT" }
+export interface QuoteLine { label: string; quantity: number; unitPrice: number; amount: number; kind: "BASE" | "ADDON" | "UPGRADE" | "TAX" | "DISCOUNT" | "ADJUSTMENT" }
 export interface Quote {
   currency: string; departureId: string | null; travelDate: string; returnDate: string; rooms: RoomSelection[];
   paxCount: number; travellerCounts: { adults: number; children: number; infants: number };
   lines: QuoteLine[]; subtotal: number; tax: number; total: number;
   paymentPlan: "FULL" | "DEPOSIT"; depositAmount: number; dueNow: number; balanceDueDate: string | null;
   cancellationPolicy: CancellationTier[];
+  discountAmount?: number; promoCode?: string | null; hotelTier?: string | null; tcsAmount?: number; appliedRules?: string[];
 }
 
 export interface Traveller { type: "ADULT" | "CHILD" | "INFANT"; title?: string; firstName: string; lastName: string }
@@ -61,6 +68,7 @@ export interface Booking {
   nextPayment: { kind: "FULL" | "DEPOSIT" | "BALANCE"; amount: number } | null;
   holdExpiresAt: string | null; contact: { name: string; email: string; phone: string };
   specialRequests: string | null; travellers?: Traveller[]; cancelReason: string | null; createdAt: string;
+  promoCode?: string | null; discountAmount?: number; hotelTier?: string | null; tcsAmount?: number; nationality?: string | null;
 }
 
 export class HolidayApiError extends Error {
@@ -143,3 +151,109 @@ export function readPackageCurrency(): PackageCurrency {
 }
 
 export const accessTokenKey = (reference: string) => `tripcod_holiday_${reference}`;
+
+// ── International / AI helpers ───────────────────────────────────────────────
+
+export const LANGS = [
+  { code: "en", label: "English" }, { code: "ar", label: "العربية" }, { code: "ml", label: "മലയാളം" },
+  { code: "hi", label: "हिन्दी" }, { code: "ru", label: "Русский" }, { code: "fr", label: "Français" },
+] as const;
+export type Lang = (typeof LANGS)[number]["code"];
+export const isLang = (v: unknown): v is Lang => LANGS.some((l) => l.code === v);
+export const langDir = (lang: string | null | undefined) => (lang === "ar" ? "rtl" : "ltr");
+/** Adds ?lang= to a holidays URL unless English. */
+export function withLang(href: string, lang: string | null | undefined) {
+  if (!lang || lang === "en") return href;
+  return `${href}${href.includes("?") ? "&" : "?"}lang=${lang}`;
+}
+
+/** A short anonymous id for this browser tab (funnel events, chat). */
+export function sessionId(): string {
+  try {
+    let id = sessionStorage.getItem("tripcod_hol_sid");
+    if (!id) { id = `s-${crypto.randomUUID().replace(/-/g, "").slice(0, 24)}`; sessionStorage.setItem("tripcod_hol_sid", id); }
+    return id;
+  } catch { return "s-anonymous00"; }
+}
+
+const REF_KEY = "tripcod_hol_ref";
+/** Saves ?ref=CODE for 30 days (affiliate links). */
+export function captureAffiliate(search: string) {
+  try {
+    const ref = new URLSearchParams(search).get("ref")?.trim().toUpperCase();
+    if (ref && /^[A-Z0-9_-]{2,40}$/.test(ref)) localStorage.setItem(REF_KEY, JSON.stringify({ code: ref, at: Date.now() }));
+  } catch {}
+}
+export function affiliateCode(): string | undefined {
+  try {
+    const raw = localStorage.getItem(REF_KEY);
+    if (!raw) return undefined;
+    const v = JSON.parse(raw) as { code: string; at: number };
+    if (Date.now() - v.at > 30 * 86_400_000) { localStorage.removeItem(REF_KEY); return undefined; }
+    return v.code;
+  } catch { return undefined; }
+}
+
+/** Funnel event (no personal data). Never throws. */
+export function trackEvent(type: "VIEW" | "QUOTE" | "BOOK_START" | "ENQUIRY", slug?: string) {
+  try {
+    const body = JSON.stringify({ type, ...(slug ? { slug } : {}), sessionId: sessionId(), ...(affiliateCode() ? { ref: affiliateCode() } : {}) });
+    void fetch(`${API}/api/packages/ops/events`, { method: "POST", keepalive: true, headers: { "Content-Type": "application/json", "x-tenant-slug": "tripcod" }, body }).catch(() => {});
+  } catch {}
+}
+
+/** Conversion pixels (Meta / Google), loaded by <Trackers /> when configured. */
+type PixelEvent = "ViewContent" | "InitiateCheckout" | "Purchase";
+export function trackConversion(event: PixelEvent, data: { value?: number; currency?: string; id?: string; name?: string } = {}) {
+  try {
+    const w = window as unknown as { fbq?: (...a: unknown[]) => void; gtag?: (...a: unknown[]) => void };
+    w.fbq?.("track", event, { value: data.value, currency: data.currency, content_ids: data.id ? [data.id] : undefined, content_name: data.name, content_type: "product" });
+    const ga = event === "ViewContent" ? "view_item" : event === "InitiateCheckout" ? "begin_checkout" : "purchase";
+    w.gtag?.("event", ga, { value: data.value, currency: data.currency, items: data.id ? [{ item_id: data.id, item_name: data.name }] : undefined });
+  } catch {}
+}
+
+const RECENT_KEY = "tripcod_hol_recent";
+export function rememberViewed(slug: string) {
+  try {
+    const list = (JSON.parse(localStorage.getItem(RECENT_KEY) ?? "[]") as string[]).filter((s) => s !== slug);
+    localStorage.setItem(RECENT_KEY, JSON.stringify([slug, ...list].slice(0, 10)));
+  } catch {}
+}
+export function recentlyViewed(): string[] {
+  try { return (JSON.parse(localStorage.getItem(RECENT_KEY) ?? "[]") as string[]).filter((s) => /^[\w-]{1,100}$/.test(s)); } catch { return []; }
+}
+
+/** Cloudflare Image Resizing (when enabled on the zone): resized, modern-format images. */
+export function imageUrl(src: string | null | undefined, width: number): string {
+  if (!src) return "";
+  if (process.env.NEXT_PUBLIC_IMAGE_RESIZING !== "1" || src.startsWith("data:") || src.includes("/cdn-cgi/image/")) return src;
+  return `/cdn-cgi/image/width=${width},quality=80,format=auto/${src}`;
+}
+
+export function docsUrl(reference: string, kind: "voucher" | "invoice" | "itinerary", token: string) {
+  return `/holidays/booking/${encodeURIComponent(reference)}/docs/${kind}?t=${encodeURIComponent(token)}`;
+}
+
+export const TURNSTILE_SITE_KEY = process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY ?? "";
+
+export const NATIONALITIES: [string, string][] = [
+  ["IN", "India"], ["AE", "United Arab Emirates"], ["SA", "Saudi Arabia"], ["QA", "Qatar"], ["KW", "Kuwait"], ["OM", "Oman"], ["BH", "Bahrain"],
+  ["PK", "Pakistan"], ["BD", "Bangladesh"], ["LK", "Sri Lanka"], ["NP", "Nepal"], ["PH", "Philippines"], ["EG", "Egypt"], ["JO", "Jordan"],
+  ["LB", "Lebanon"], ["GB", "United Kingdom"], ["US", "United States"], ["CA", "Canada"], ["AU", "Australia"], ["DE", "Germany"], ["FR", "France"],
+  ["IT", "Italy"], ["ES", "Spain"], ["NL", "Netherlands"], ["RU", "Russia"], ["CN", "China"], ["JP", "Japan"], ["SG", "Singapore"], ["MY", "Malaysia"],
+  ["ID", "Indonesia"], ["TR", "Türkiye"], ["ZA", "South Africa"], ["NG", "Nigeria"], ["KE", "Kenya"],
+];
+
+/** URL slug for a destination landing page (/holidays/destination/<slug>). */
+export const destinationSlug = (name: string) => name.toLowerCase().normalize("NFKD").replace(/[^\w\s-]/g, "").trim().replace(/[\s_]+/g, "-");
+export const destinationFromSlug = (slug: string) => decodeURIComponent(slug).replace(/-/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
+
+/** Canonical + hreflang alternates for a holidays page (languages via ?lang=). */
+export function holidayAlternates(path: string, lang: string) {
+  const base = `https://tripcod.com${path}`;
+  return {
+    canonical: lang === "en" ? base : `${base}?lang=${lang}`,
+    languages: { ...Object.fromEntries(LANGS.map((l) => [l.code, l.code === "en" ? base : `${base}?lang=${l.code}`])), "x-default": base },
+  };
+}

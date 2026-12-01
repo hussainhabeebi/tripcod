@@ -85,6 +85,9 @@ export default function PackageBookingPage() {
               <tr><td className="small">Paid</td><td className="num small">{money(b.paidAmount, b.currency)}</td></tr>
               <tr><td><b>Outstanding</b></td><td className="num"><b>{money(b.outstandingAmount, b.currency)}</b></td></tr>
             </tbody></table>
+            {b.promoCode && <p className="muted small" style={{ margin: "6px 0 0" }}>Promo {b.promoCode}{b.discountAmount ? `: − ${money(b.discountAmount, b.currency)}` : ""}</p>}
+            {(b.tcsAmount ?? 0) > 0 && <p className="muted small" style={{ margin: "6px 0 0" }}>Includes TCS {money(b.tcsAmount ?? 0, b.currency)}, claimable by the customer in their tax return.</p>}
+            <p className="muted small" style={{ margin: "6px 0 0" }}>The voucher, invoice and itinerary are emailed to the customer when the booking is confirmed.</p>
             {b.balanceDueDate && b.outstandingAmount > 0 && <p className="muted small">Balance due by {fmtDay(b.balanceDueDate)}.</p>}
           </div>
 
