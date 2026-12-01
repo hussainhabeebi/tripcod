@@ -218,7 +218,7 @@ export default function BookFlow({ pkg, initialDeparture, initialDate, initialRo
             ...(s.specialRequests.trim() ? { specialRequests: s.specialRequests.trim() } : {}),
             ...(s.nationality ? { nationality: s.nationality } : {}),
             ...(affiliateCode() ? { affiliateCode: affiliateCode() } : {}),
-            marketingOptIn: Boolean(s.marketingOptIn), consent: true,
+            marketingOptIn: Boolean(s.marketingOptIn), consent: true, paymentGateway: payMethod === "STRIPE" ? "STRIPE" : "NOMOD",
             ...(token ? { turnstileToken: token } : {}),
           }),
         },
