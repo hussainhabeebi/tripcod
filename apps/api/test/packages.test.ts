@@ -118,3 +118,62 @@ test("slugify makes clean URLs", () => {
   assert.equal(slugify("Baku & Gabala — 5 Nights!"), "baku-gabala-5-nights");
   assert.equal(slugify("   "), "package");
 });
+
+// ── International pricing (0014) ─────────────────────────────────────────────
+import { applicableRules, costFor, promoProblem, type PromoRow } from "../src/lib/packages.js";
+
+function promo(over: Partial<PromoRow> = {}): PromoRow {
+  return {
+    id: "pr1", tenantId: "t1", code: "SAVE10", description: null, discountType: "PERCENT", value: "10", currency: null,
+    minPax: 1, minAmount: "0", packageIds: [], validFrom: null, validTo: null, maxUses: null, usedCount: 0, isActive: true,
+    createdAt: new Date(), ...over,
+  } as PromoRow;
+}
+
+test("rules: best early-bird, group and low-seat surge apply to the package price only", () => {
+  const pkg = loaded({ taxPercent: "0", pricingRules: [
+    { type: "EARLY_BIRD", minDaysBefore: 30, percent: -5 }, { type: "EARLY_BIRD", minDaysBefore: 45, percent: -10 },
+    { type: "GROUP", minPax: 4, percent: -3 }, { type: "LOW_SEATS", maxSeatsLeft: 3, percent: 8 },
+  ] } as never);
+  const q = buildQuote(pkg, { currency: "AED", departureId: "dep1", rooms: [twin], addons: [{ addonId: "car" }] });
+  // base 4000; early-bird -10% = -400; add-on 300 not discounted
+  assert.deepEqual(q.appliedRules, ["Early-bird (-10%)"]);
+  assert.equal(q.total, 3900);
+  assert.deepEqual(applicableRules(pkg.pkg, { daysBefore: 10, seatsLeft: 2, pax: 4 }).map((r) => r.percent), [8, -3]);
+});
+
+test("promo: percent and fixed codes, with their conditions", () => {
+  const pkg = loaded({ taxPercent: "5" });
+  const q = buildQuote(pkg, { currency: "AED", departureId: "dep1", rooms: [twin] }, { promo: promo() });
+  assert.equal(q.discountAmount, 400);
+  assert.equal(q.promoCode, "SAVE10");
+  assert.equal(q.total, 3780);            // (4000 − 400) × 1.05
+  const fixed = buildQuote(pkg, { currency: "AED", departureId: "dep1", rooms: [twin] }, { promo: promo({ discountType: "FIXED", value: "250", currency: "AED" }) });
+  assert.equal(fixed.discountAmount, 250);
+  const ctx = { packageId: "pkg1", currency: "AED", pax: 2, amount: 4000, today: "2026-06-01" };
+  assert.equal(promoProblem(promo({ validTo: "2026-05-31" }), ctx), "This promo code has expired");
+  assert.equal(promoProblem(promo({ maxUses: 5, usedCount: 5 }), ctx), "This promo code has been fully used");
+  assert.equal(promoProblem(promo({ packageIds: ["other"] }), ctx), "This promo code does not apply to this package");
+  assert.equal(promoProblem(promo({ discountType: "FIXED", currency: "INR" }), ctx), "This promo code only works for INR bookings");
+  assert.equal(promoProblem(promo(), ctx), null);
+  assert.throws(() => buildQuote(pkg, { currency: "AED", departureId: "dep1", rooms: [twin] }, { promo: promo({ isActive: false }) }),
+    (e: unknown) => (e as PackageError).code === "PROMO_INVALID");
+});
+
+test("hotel upgrade is per person; GST and TCS for INR packages", () => {
+  const base = loaded({ taxPercent: "0", hotelTiers: [{ code: "DELUXE", name: "4★ Deluxe", supplements: { AED: 350 } }] } as never);
+  const q = buildQuote(base, { currency: "AED", departureId: "dep1", rooms: [twin], hotelTier: "DELUXE" });
+  assert.equal(q.total, 4700);
+  assert.equal(q.hotelTier, "DELUXE");
+  assert.throws(() => buildQuote(base, { currency: "AED", departureId: "dep1", rooms: [twin], hotelTier: "LUX" }), (e: unknown) => (e as PackageError).code === "HOTEL_TIER_INVALID");
+
+  const inr = loaded({ taxPercent: "5", taxMode: "GST_INDIA", tcsApplicable: true, tcsPercent: "5" } as never);
+  inr.prices = inr.prices.map((p) => ({ ...p, currency: "INR" as const }));
+  const g = buildQuote(inr, { currency: "INR", departureId: "dep1", rooms: [twin] });
+  // 4000 + GST 200 = 4200; TCS 5% of 4200 = 210
+  assert.equal(g.tax, 200);
+  assert.equal(g.tcsAmount, 210);
+  assert.equal(g.total, 4410);
+  assert.ok(g.lines.some((l) => l.label.startsWith("GST (5%)")));
+  assert.equal(costFor({ costs: { INR: { perPerson: 1500, perBooking: 200 } } }, "INR", 2), 3200);
+});
