@@ -4,6 +4,7 @@ import { payments, bookings, walletTransactions } from "@tripcod/db/schema";
 import { creditAgentWallet } from "../../lib/agent-program.js";
 import { and, eq, inArray } from "drizzle-orm";
 import type { Env, Variables } from "../../types.js";
+import { handlePackageNomodEvent } from "../../lib/packages.js";
 
 // Nomod delivers webhooks through Svix: svix-id / svix-timestamp / svix-signature
 // headers, signed with the endpoint's "whsec_…" signing secret.
@@ -51,6 +52,11 @@ export const nomodWebhook: Handler<{ Bindings: Env; Variables: Variables }> = as
     : [];
 
   if (!payment) {
+    // Tour package payment (deposit, balance or full) — tripcod.com/holidays, portal or partner API.
+    if (await handlePackageNomodEvent(c.env, db, type, chargeId, candidates)) {
+      console.info(`[nomod-webhook] ${type} charge=${chargeId ?? "?"}: package payment`);
+      return c.json({ ok: true, package: true });
+    }
     // Agency wallet top-up (agent portal): credited once when the charge completes.
     for (const id of candidates.filter((x) => /^[\w-]{6,64}$/.test(x)).slice(0, 25)) {
       const topup = await c.env.SESSIONS_KV.get(`agent_topup:${id}`, "json").catch(() => null) as { tenantId: string; agentId: string; walletId: string; amount: number; currency: string; userId: string | null } | null;

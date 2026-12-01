@@ -2,6 +2,9 @@
 
 Server-to-server API for partners such as LeadVyne.
 
+Selling tour packages? See `PACKAGES_API.md` — the separate Packages API
+(`/api/partner/v1/packages`, key scope `packages`).
+
 ## Authentication
 
 Create a tenant API key in Tripcod Admin with the `search` scope. The raw
