@@ -53,7 +53,13 @@ export { TenantRateLimiter };
 
 const app = new Hono<{ Bindings: Env; Variables: Variables }>();
 app.use("*", logger());
-app.use("*", secureHeaders());
+// Public images (package photos, agency logos) are shown on tripcod.com, admin and
+// portal sites, so they must allow cross-origin embedding; every other response
+// keeps Hono's strict default (Cross-Origin-Resource-Policy: same-origin).
+const strictHeaders = secureHeaders();
+const publicAssetHeaders = secureHeaders({ crossOriginResourcePolicy: "cross-origin" });
+const PUBLIC_ASSET_PATHS = ["/api/packages/media/", "/api/agent-public/logo/"];
+app.use("*", (c, next) => (PUBLIC_ASSET_PATHS.some((p) => c.req.path.startsWith(p)) ? publicAssetHeaders : strictHeaders)(c, next));
 app.use("*", cors({origin:(origin)=>origin,credentials:true,allowMethods:["GET","POST","PUT","PATCH","DELETE","OPTIONS"],allowHeaders:["Content-Type","Authorization","X-Tenant-ID","X-API-Key","x-tenant-slug","X-Session-ID","X-Channel","X-TRIPCOD-INTEGRATION-KEY","X-Checkout-Token","X-Trip-Token","X-FP-Agent","X-Hotel-Order-Key"],exposeHeaders:["Content-Disposition"]}));
 app.get("/health",(c)=>c.json({status:"ok",env:c.env.ENVIRONMENT,worker:"tripcod-api",timestamp:new Date().toISOString()}));
 // Airport lookup reads only D1 (primary) or the bundled list — registered before
