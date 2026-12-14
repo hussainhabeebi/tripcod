@@ -281,6 +281,7 @@ In Tripcod Admin → Integrations, register an HTTPS webhook for the events belo
 | `package.booking.confirmed` | the first payment (deposit or full) was received |
 | `package.payment.succeeded` | a later payment (balance) was received |
 | `package.booking.cancelled` | the booking was cancelled (by you, by Tripcod support, or its hold was released) |
+| `package.booking.date_changed` | Tripcod moved the booking to new dates (`data.previousTravelDate`, `data.priceDifference`; the new dates and total are in `data.booking`) |
 
 ```json
 {

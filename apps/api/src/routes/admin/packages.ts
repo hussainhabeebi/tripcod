@@ -22,6 +22,7 @@ import {
 } from "../../lib/packages.js";
 import { background, contactSchema, packageErrorResponse, quoteSchema, travellerSchema } from "../packages.js";
 import { aiHooks } from "../../lib/package-ai-hooks.js";
+import { adminPackageActions, approvePackageDateChange, changePackageDate, declinePackageDateChange, deletePackageBooking } from "../../lib/package-changes.js";
 
 type Ctx = Context<{ Bindings: Env; Variables: Variables }>;
 const ip = (c: Ctx) => c.req.header("cf-connecting-ip") ?? null;
@@ -415,6 +416,7 @@ packageBookingsAdminRoutes.get("/", async (c) => {
   if (q.departureId) conds.push(eq(packageBookings.departureId, q.departureId));
   if (q.from) conds.push(gte(packageBookings.travelDate, q.from));
   if (q.to) conds.push(lte(packageBookings.travelDate, q.to));
+  if (q.request === "DATE_CHANGE") conds.push(sql`${packageBookings.dateChangeRequest} IS NOT NULL`);
   if (q.q) {
     const like = `%${q.q.trim()}%`;
     conds.push(or(ilike(packageBookings.reference, like), ilike(packageBookings.contactName, like), ilike(packageBookings.contactEmail, like),
@@ -470,10 +472,17 @@ packageBookingsAdminRoutes.get("/:id", async (c) => {
       db.select().from(packagePayments).where(eq(packagePayments.packageBookingId, b.id)).orderBy(desc(packagePayments.createdAt)),
       db.select({ slug: tourPackages.slug, title: tourPackages.title, policy: tourPackages.cancellationPolicy }).from(tourPackages).where(eq(tourPackages.id, b.packageId)).limit(1),
     ]);
+    // Future open departures of the package, for moving a fixed-departure booking.
+    const departures = b.departureId ? await db.select({
+      id: packageDepartures.id, startDate: packageDepartures.startDate, endDate: packageDepartures.endDate,
+      seatsLeft: sql<number>`(${packageDepartures.seatsTotal} - ${packageDepartures.seatsSold} - ${packageDepartures.seatsHeld})::int`,
+    }).from(packageDepartures).where(and(eq(packageDepartures.packageId, b.packageId), eq(packageDepartures.status, "OPEN"), sql`${packageDepartures.startDate} > current_date`))
+      .orderBy(asc(packageDepartures.startDate)).limit(100) : [];
     return c.json({
       booking: bookingView(b, { includeTravellers: true, includeInternal: true }),
       payments, package: pkg ?? null, bookingUrl: customerBookingUrl(b),
       suggestedRefund: refundFor(b, pkg?.policy ?? []),
+      actions: adminPackageActions(b), departures,
     });
   } catch (err) { return packageErrorResponse(c, err); }
 });
@@ -538,6 +547,52 @@ packageBookingsAdminRoutes.post("/:id/cancel", zValidator("json", z.object({
     const r = await cancelPackageBooking(c.env, c.get("db"), b, { reason: body.reason, refundAmount: body.refundAmount });
     await audit(c.get("db"), { tenantId: c.get("tenantId"), userId: c.get("userId"), action: "PACKAGE_BOOKING_CANCELLED", entity: "PackageBooking", entityId: b.id, after: { reason: body.reason, refundAmount: r.refundAmount }, ip: ip(c) });
     return c.json({ booking: bookingView(r.booking, { includeInternal: true }), refundAmount: r.refundAmount });
+  } catch (err) { return packageErrorResponse(c, err); }
+});
+
+const dateTargetSchema = z.object({
+  departureId: z.string().max(64).optional().nullable(),
+  travelDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().nullable(),
+  priceDifference: z.number().min(-100_000_000).max(100_000_000).optional(),
+  note: z.string().trim().max(500).optional(),
+});
+
+packageBookingsAdminRoutes.post("/:id/change-date", zValidator("json", dateTargetSchema), async (c) => {
+  try {
+    const b = await ownBooking(c, c.req.param("id"));
+    const body = c.req.valid("json");
+    const row = await changePackageDate(c.env, c.get("db"), b, { departureId: body.departureId, travelDate: body.travelDate }, { priceDifference: body.priceDifference, note: body.note });
+    await audit(c.get("db"), { tenantId: c.get("tenantId"), userId: c.get("userId"), action: "PACKAGE_BOOKING_DATE_CHANGED", entity: "PackageBooking", entityId: b.id, before: { travelDate: b.travelDate, departureId: b.departureId, totalAmount: b.totalAmount }, after: { travelDate: row.travelDate, departureId: row.departureId, totalAmount: row.totalAmount }, ip: ip(c) });
+    return c.json({ booking: bookingView(row, { includeInternal: true }) });
+  } catch (err) { return packageErrorResponse(c, err); }
+});
+
+packageBookingsAdminRoutes.post("/:id/date-change/approve", zValidator("json", dateTargetSchema.pick({ priceDifference: true, note: true })), async (c) => {
+  try {
+    const b = await ownBooking(c, c.req.param("id"));
+    const body = c.req.valid("json");
+    const row = await approvePackageDateChange(c.env, c.get("db"), b, body);
+    await audit(c.get("db"), { tenantId: c.get("tenantId"), userId: c.get("userId"), action: "PACKAGE_BOOKING_DATE_CHANGE_APPROVED", entity: "PackageBooking", entityId: b.id, before: { travelDate: b.travelDate }, after: { travelDate: row.travelDate, totalAmount: row.totalAmount }, ip: ip(c) });
+    return c.json({ booking: bookingView(row, { includeInternal: true }) });
+  } catch (err) { return packageErrorResponse(c, err); }
+});
+
+packageBookingsAdminRoutes.post("/:id/date-change/decline", zValidator("json", z.object({ note: z.string().trim().max(500).optional() })), async (c) => {
+  try {
+    const b = await ownBooking(c, c.req.param("id"));
+    const row = await declinePackageDateChange(c.env, c.get("db"), b, c.req.valid("json").note);
+    await audit(c.get("db"), { tenantId: c.get("tenantId"), userId: c.get("userId"), action: "PACKAGE_BOOKING_DATE_CHANGE_DECLINED", entity: "PackageBooking", entityId: b.id, before: b.dateChangeRequest, ip: ip(c) });
+    return c.json({ booking: bookingView(row, { includeInternal: true }) });
+  } catch (err) { return packageErrorResponse(c, err); }
+});
+
+// Permanently delete a cancelled / expired booking (payments go with it; reviews stay, unlinked).
+packageBookingsAdminRoutes.delete("/:id", async (c) => {
+  try {
+    const b = await ownBooking(c, c.req.param("id"));
+    await deletePackageBooking(c.get("db"), b);
+    await audit(c.get("db"), { tenantId: c.get("tenantId"), userId: c.get("userId"), action: "PACKAGE_BOOKING_DELETED", entity: "PackageBooking", entityId: b.id, before: bookingView(b, { includeInternal: true }), ip: ip(c) });
+    return c.json({ ok: true });
   } catch (err) { return packageErrorResponse(c, err); }
 });
 

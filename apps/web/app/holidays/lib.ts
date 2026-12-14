@@ -69,6 +69,14 @@ export interface Booking {
   holdExpiresAt: string | null; contact: { name: string; email: string; phone: string };
   specialRequests: string | null; travellers?: Traveller[]; cancelReason: string | null; createdAt: string;
   promoCode?: string | null; discountAmount?: number; hotelTier?: string | null; tcsAmount?: number; nationality?: string | null;
+  departureId?: string | null; cancelledAt?: string | null;
+  dateChangeRequest?: { travelDate: string; departureId: string | null; reason: string | null; requestedAt: string } | null;
+}
+
+// What the customer may do with their booking now (from the API).
+export interface BookingActions {
+  canCancel: boolean; cancellation: { refundPercent: number; refundAmount: number } | null;
+  canRequestDateChange: boolean; dateChangeRequest: Booking["dateChangeRequest"] | null; canRemove: boolean;
 }
 
 export class HolidayApiError extends Error {

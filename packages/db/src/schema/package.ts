@@ -20,6 +20,7 @@ export type PackageBookingStatus =
   | "COMPLETED"       // trip finished
   | "CANCELLED"
   | "EXPIRED";        // hold ran out before payment
+export interface PackageDateChangeRequest { travelDate: string; departureId: string | null; reason: string | null; requestedAt: string }
 export type PackagePaymentStatus = "UNPAID" | "PARTIALLY_PAID" | "PAID" | "REFUND_PENDING" | "REFUNDED";
 export type PackageBookingChannel = "B2C_WEB" | "B2B_PORTAL" | "PARTNER_API" | "OFFLINE";
 
@@ -239,6 +240,10 @@ export const packageBookings = pgTable("package_bookings", {
   abandonedEmailSentAt: timestamp("abandoned_email_sent_at", { withTimezone: true }),
   cashbackCreditedAt:   timestamp("cashback_credited_at", { withTimezone: true }),
   anonymizedAt:         timestamp("anonymized_at", { withTimezone: true }),
+
+  // Customer asked to move the trip; the team approves or declines (migration 0015).
+  dateChangeRequest: jsonb("date_change_request").$type<PackageDateChangeRequest | null>(),
+  customerHiddenAt:  timestamp("customer_hidden_at", { withTimezone: true }),   // removed from the customer's My Trips
 
   cancelledAt:   timestamp("cancelled_at", { withTimezone: true }),
   cancelReason:  text("cancel_reason"),

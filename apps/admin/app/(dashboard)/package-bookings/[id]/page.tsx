@@ -1,7 +1,7 @@
 "use client";
 import Link from "next/link";
 import { useCallback, useEffect, useState, type CSSProperties } from "react";
-import { useParams } from "next/navigation";
+import { useParams, useRouter } from "next/navigation";
 import { ui } from "../../../../lib/ui";
 import { Badge, Field, Notice, copy, danger, fmtDate, fmtDateTime, fmtMoney, grid, label, openAuthedDocument, pkgApi, small, table, tableWrap, textarea } from "../../../../lib/packages";
 
@@ -17,9 +17,14 @@ interface Booking {
   agentId: string | null; partnerApiKeyId: string | null; cancelledAt: string | null; cancelReason: string | null; confirmedAt: string | null; createdAt: string;
   promoCode: string | null; discountAmount: number; hotelTier: string | null; tcsAmount: number; nationality: string | null;
   costAmount?: number; affiliateCode?: string | null; marketingOptIn?: boolean; consentAt?: string | null; margin?: number | null;
+  departureId: string | null; dateChangeRequest: { travelDate: string; departureId: string | null; reason: string | null; requestedAt: string } | null;
 }
 interface Payment { id: string; gateway: string; kind: string; amount: string; currency: string; status: string; paymentUrl: string | null; gatewayPaymentId: string | null; note: string | null; createdAt: string }
-interface Detail { booking: Booking; payments: Payment[]; package: { slug: string; title: string } | null; bookingUrl: string; suggestedRefund: { refundPercent: number; refundAmount: number } }
+interface Detail {
+  booking: Booking; payments: Payment[]; package: { slug: string; title: string } | null; bookingUrl: string; suggestedRefund: { refundPercent: number; refundAmount: number };
+  actions: { canChangeDate: boolean; canReviewDateChange: boolean; canDelete: boolean };
+  departures: { id: string; startDate: string; endDate: string; seatsLeft: number }[];
+}
 
 const kv: CSSProperties = { display: "grid", gridTemplateColumns: "150px 1fr", gap: "6px 12px", fontSize: 13 };
 const k: CSSProperties = { color: "#64748b" };
@@ -50,6 +55,9 @@ export default function PackageBookingPage() {
   const [pay, setPay] = useState({ amount: "", note: "" });
   const [cancel, setCancel] = useState({ open: false, reason: "", refund: "" });
   const [refundNote, setRefundNote] = useState("");
+  const [move, setMove] = useState({ open: false, departureId: "", travelDate: "", diff: "", note: "" });
+  const [review, setReview] = useState({ diff: "", note: "" });
+  const router = useRouter();
 
   const load = useCallback(async () => {
     try {
@@ -93,9 +101,59 @@ export default function PackageBookingPage() {
           </button>
         ))}
         {d.package && <Link href={`/packages`} style={{ ...ui.ghost, textDecoration: "none" }}>Package</Link>}
+        {d.actions.canChangeDate && <button style={ui.ghost} onClick={() => setMove({ ...move, open: !move.open, departureId: "", travelDate: "" })}>📅 Change date</button>}
         {active && <button style={danger} onClick={() => setCancel({ ...cancel, open: !cancel.open })}>Cancel booking</button>}
+        {d.actions.canDelete && <button style={danger} disabled={busy} onClick={() => {
+          if (!confirm(`Delete ${b.reference} permanently? Its payment records are deleted too. This can't be undone.`)) return;
+          setBusy(true); setError("");
+          pkgApi(`/api/admin/package-bookings/${pathId}`, { method: "DELETE" }).then(() => router.push("/package-bookings")).catch((e) => { setError(e.message); setBusy(false); });
+        }}>🗑 Delete booking</button>}
       </div>
       {link && <div style={{ ...ui.ok, wordBreak: "break-all" }}>Payment link: <a href={link} target="_blank" rel="noopener noreferrer" style={{ color: "#86efac" }}>{link}</a></div>}
+
+      {b.dateChangeRequest && d.actions.canReviewDateChange && (
+        <div style={{ ...ui.card, borderColor: "#78350f" }}>
+          <h2 style={ui.h2}>Customer asks to change the date</h2>
+          <p style={ui.text}>From <strong>{fmtDate(b.travelDate)}</strong> to <strong>{fmtDate(b.dateChangeRequest.travelDate)}</strong>
+            {b.dateChangeRequest.reason ? <> — “{b.dateChangeRequest.reason}”</> : null} <span style={ui.muted}>· asked {fmtDateTime(b.dateChangeRequest.requestedAt)}</span></p>
+          <p style={ui.muted}>Re-check hotels and flights first. A price difference is added to (or, if negative, taken off) the total; the customer pays any extra through the usual payment link.</p>
+          <div style={{ ...grid(220), marginTop: 10 }}>
+            <Field label={`Price difference (${b.currency}, optional)`}><input type="number" step="0.01" style={ui.input} value={review.diff} placeholder="0" onChange={(e) => setReview({ ...review, diff: e.target.value })} /></Field>
+            <Field label="Note to customer (optional)"><input style={ui.input} value={review.note} onChange={(e) => setReview({ ...review, note: e.target.value })} /></Field>
+          </div>
+          <div style={{ display: "flex", gap: 8, marginTop: 10, flexWrap: "wrap" }}>
+            <button style={ui.btn} disabled={busy} onClick={() => {
+              if (!confirm(`Move ${b.reference} to ${fmtDate(b.dateChangeRequest!.travelDate)}?`)) return;
+              void run(() => pkgApi(`/api/admin/package-bookings/${pathId}/date-change/approve`, { method: "POST", body: { priceDifference: Number(review.diff) || 0, note: review.note.trim() || undefined } }), "Date change approved — customer emailed").then(() => setReview({ diff: "", note: "" }));
+            }}>Approve new date</button>
+            <button style={danger} disabled={busy} onClick={() => void run(() => pkgApi(`/api/admin/package-bookings/${pathId}/date-change/decline`, { method: "POST", body: { note: review.note.trim() || undefined } }), "Date change declined — customer emailed").then(() => setReview({ diff: "", note: "" }))}>Decline</button>
+          </div>
+        </div>
+      )}
+
+      {move.open && d.actions.canChangeDate && (
+        <div style={ui.card}>
+          <h2 style={ui.h2}>Change travel date</h2>
+          <p style={ui.muted}>Currently {fmtDate(b.travelDate)} – {fmtDate(b.returnDate)}. {b.departureId ? "Seats move to the new departure." : "The trip length stays the same."} The customer is emailed.</p>
+          <div style={{ ...grid(220), marginTop: 10 }}>
+            {b.departureId ? (
+              <Field label="New departure"><select style={ui.input} value={move.departureId} onChange={(e) => setMove({ ...move, departureId: e.target.value })}>
+                <option value="">Choose…</option>
+                {d.departures.filter((x) => x.id !== b.departureId).map((x) => <option key={x.id} value={x.id} disabled={x.seatsLeft < b.paxCount}>{fmtDate(x.startDate)} – {fmtDate(x.endDate)} · {x.seatsLeft} seats left</option>)}
+              </select></Field>
+            ) : (
+              <Field label="New travel date"><input type="date" style={ui.input} value={move.travelDate} onChange={(e) => setMove({ ...move, travelDate: e.target.value })} /></Field>
+            )}
+            <Field label={`Price difference (${b.currency}, optional)`}><input type="number" step="0.01" style={ui.input} value={move.diff} placeholder="0" onChange={(e) => setMove({ ...move, diff: e.target.value })} /></Field>
+            <Field label="Note to customer (optional)"><input style={ui.input} value={move.note} onChange={(e) => setMove({ ...move, note: e.target.value })} /></Field>
+          </div>
+          <button style={{ ...ui.btn, marginTop: 10 }} disabled={busy || !(b.departureId ? move.departureId : move.travelDate)} onClick={() =>
+            void run(() => pkgApi(`/api/admin/package-bookings/${pathId}/change-date`, { method: "POST", body: {
+              ...(b.departureId ? { departureId: move.departureId } : { travelDate: move.travelDate }),
+              priceDifference: Number(move.diff) || 0, note: move.note.trim() || undefined,
+            } }), "Travel date changed — customer emailed").then(() => setMove({ open: false, departureId: "", travelDate: "", diff: "", note: "" }))}>Change date</button>
+        </div>
+      )}
 
       {cancel.open && active && (
         <div style={{ ...ui.card, borderColor: "#7f1d1d" }}>

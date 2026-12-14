@@ -613,6 +613,7 @@ export function bookingView(b: PackageBookingRow, opts: { includeTravellers?: bo
       // Margin = what Tripcod keeps before tax: selling price − tax/TCS − agent commission − supplier cost.
       margin: num(b.costAmount) > 0 ? round2(num(b.totalAmount) - num(b.tcsAmount) - priceTax(b) - num(b.agentCommission) - num(b.costAmount)) : null,
     } : {}),
+    dateChangeRequest: b.dateChangeRequest ?? null,
     cancelledAt: b.cancelledAt, cancelReason: b.cancelReason, confirmedAt: b.confirmedAt, createdAt: b.createdAt, updatedAt: b.updatedAt,
   };
 }

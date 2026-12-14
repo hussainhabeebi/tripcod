@@ -5,6 +5,8 @@
 //   GET  /api/packages/media/*                 package images (R2)
 //   GET  /api/packages/bookings/:reference?t=  booking page (access token from the confirmation email)
 //   POST /api/packages/bookings/:reference/pay pay the deposit / balance / full amount (Nomod)
+//   POST /api/packages/bookings/:reference/cancel      cancel under the package's cancellation policy { t, reason? }
+//   POST /api/packages/bookings/:reference/date-change ask to move a confirmed booking { t, departureId? | travelDate?, reason? }
 //   POST /api/packages/bookings/:reference/review
 //   POST /api/packages/enquiries               general holiday enquiry
 //   GET  /api/packages/:slug                   detail
@@ -26,6 +28,7 @@ import {
 import { aiHooks } from "../lib/package-ai-hooks.js";
 import { verifyTurnstile } from "../lib/cf-ai.js";
 import { optionalCustomerId } from "../lib/optional-customer.js";
+import { customerCancelPackage, customerPackageActions, requestPackageDateChange } from "../lib/package-changes.js";
 
 type Ctx = Context<{ Bindings: Env; Variables: Variables }>;
 
@@ -153,7 +156,7 @@ packagePublicRoutes.get("/bookings/:reference", async (c) => {
     const [pkg] = await c.get("db").select({ slug: tourPackages.slug, heroImage: tourPackages.heroImage, inclusions: tourPackages.inclusions, cancellationPolicy: tourPackages.cancellationPolicy })
       .from(tourPackages).where(eq(tourPackages.id, b.packageId)).limit(1);
     c.header("Cache-Control", "no-store");
-    return c.json({ booking: bookingView(b, { includeTravellers: true }), package: pkg ?? null });
+    return c.json({ booking: bookingView(b, { includeTravellers: true }), package: pkg ?? null, actions: customerPackageActions(b, pkg?.cancellationPolicy ?? [], b) });
   } catch (err) { return packageErrorResponse(c, err); }
 });
 
@@ -161,6 +164,31 @@ packagePublicRoutes.post("/bookings/:reference/pay", zValidator("json", z.object
   try {
     const b = await bookingByToken(c, c.req.param("reference"), c.req.valid("json").t);
     return c.json(await createPackagePaymentLink(c.env, c.get("db"), b));
+  } catch (err) { return packageErrorResponse(c, err); }
+});
+
+packagePublicRoutes.post("/bookings/:reference/cancel", zValidator("json", z.object({
+  t: z.string().min(20).max(100), reason: z.string().trim().max(500).optional(),
+})), async (c) => {
+  try {
+    const body = c.req.valid("json");
+    const b = await bookingByToken(c, c.req.param("reference"), body.t);
+    const r = await customerCancelPackage(c.env, c.get("db"), b, body.reason);
+    return c.json({ booking: bookingView(r.booking, { includeTravellers: true }), refundAmount: r.refundAmount, refundPercent: r.refundPercent });
+  } catch (err) { return packageErrorResponse(c, err); }
+});
+
+packagePublicRoutes.post("/bookings/:reference/date-change", zValidator("json", z.object({
+  t: z.string().min(20).max(100),
+  departureId: z.string().max(64).optional().nullable(),
+  travelDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().nullable(),
+  reason: z.string().trim().max(500).optional(),
+})), async (c) => {
+  try {
+    const body = c.req.valid("json");
+    const b = await bookingByToken(c, c.req.param("reference"), body.t);
+    const row = await requestPackageDateChange(c.env, c.get("db"), b, { departureId: body.departureId, travelDate: body.travelDate }, body.reason);
+    return c.json({ booking: bookingView(row, { includeTravellers: true }) });
   } catch (err) { return packageErrorResponse(c, err); }
 });
 
