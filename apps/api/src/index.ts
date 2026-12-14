@@ -169,8 +169,8 @@ export default {
   // hotel holds past their deadline. Every 4 hours: fare alerts and exchange rates.
   async scheduled(event: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
     ctx.waitUntil(sweepExpiredHolds(env).then((r) => console.info("[hotel-hold-expiry] sweep", r)).catch((err) => console.error("[hotel-hold-expiry] sweep", err)));
-    // Holiday package payments Nomod's webhook didn't confirm: ask Nomod (recent links every 15 min, 3 days every 4 h).
-    ctx.waitUntil(sweepPackageNomodPayments(env, createDb(env.DATABASE_URL), event.cron === HOLD_EXPIRY_CRON ? 6 : 72)
+    // Holiday package payments Nomod's webhook didn't confirm: ask Nomod (recent links every 15 min, 7 days every 4 h).
+    ctx.waitUntil(sweepPackageNomodPayments(env, createDb(env.DATABASE_URL), event.cron === HOLD_EXPIRY_CRON ? 6 : 168)
       .then((r) => console.info("[packages] Nomod payment check", r)).catch((err) => console.error("[packages] Nomod payment check", err)));
     if (event.cron === HOLD_EXPIRY_CRON) return;
     ctx.waitUntil(sweepFareAlerts(env).then((r) => console.info("[fare-alert-sweep]", r)).catch((err) => console.error("[fare-alert-sweep]", err)));
