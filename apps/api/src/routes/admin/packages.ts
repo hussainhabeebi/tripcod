@@ -22,6 +22,7 @@ import {
 } from "../../lib/packages.js";
 import { background, contactSchema, packageErrorResponse, quoteSchema, travellerSchema } from "../packages.js";
 import { aiHooks } from "../../lib/package-ai-hooks.js";
+import { checkBookingNomodPayments, sweepPackageNomodPayments } from "../../lib/package-nomod.js";
 import { adminPackageActions, approvePackageDateChange, changePackageDate, declinePackageDateChange, deletePackageBooking } from "../../lib/package-changes.js";
 
 type Ctx = Context<{ Bindings: Env; Variables: Variables }>;
@@ -464,9 +465,28 @@ packageBookingsAdminRoutes.post("/offline", zValidator("json", quoteSchema.exten
   } catch (err) { return packageErrorResponse(c, err); }
 });
 
-packageBookingsAdminRoutes.get("/:id", async (c) => {
+// Ask Nomod about every unpaid package payment link from the last 3 days.
+packageBookingsAdminRoutes.post("/check-payments", async (c) => {
+  const r = await sweepPackageNomodPayments(c.env, c.get("db"), 72);
+  return c.json(r);
+});
+
+// Ask Nomod about this booking's unpaid links now.
+packageBookingsAdminRoutes.post("/:id/check-payment", async (c) => {
   try {
     const b = await ownBooking(c, c.req.param("id"));
+    const results = await checkBookingNomodPayments(c.env, c.get("db"), b, { force: true });
+    return c.json({ results });
+  } catch (err) { return packageErrorResponse(c, err); }
+});
+
+packageBookingsAdminRoutes.get("/:id", async (c) => {
+  try {
+    let b = await ownBooking(c, c.req.param("id"));
+    if (b.status === "HELD" || b.status === "EXPIRED" || b.paymentStatus === "PARTIALLY_PAID") {
+      const r = await checkBookingNomodPayments(c.env, c.get("db"), b).catch(() => []);
+      if (r.some((x) => x.outcome === "PAID")) b = await ownBooking(c, b.id);
+    }
     const db = c.get("db");
     const [payments, [pkg]] = await Promise.all([
       db.select().from(packagePayments).where(eq(packagePayments.packageBookingId, b.id)).orderBy(desc(packagePayments.createdAt)),

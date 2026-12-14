@@ -28,6 +28,7 @@ import {
 import { aiHooks } from "../lib/package-ai-hooks.js";
 import { verifyTurnstile } from "../lib/cf-ai.js";
 import { optionalCustomerId } from "../lib/optional-customer.js";
+import { checkBookingNomodPayments } from "../lib/package-nomod.js";
 import { customerCancelPackage, customerPackageActions, requestPackageDateChange } from "../lib/package-changes.js";
 
 type Ctx = Context<{ Bindings: Env; Variables: Variables }>;
@@ -152,7 +153,12 @@ async function bookingByToken(c: Ctx, reference: string, token: string | undefin
 
 packagePublicRoutes.get("/bookings/:reference", async (c) => {
   try {
-    const b = await bookingByToken(c, c.req.param("reference"), c.req.query("t"));
+    let b = await bookingByToken(c, c.req.param("reference"), c.req.query("t"));
+    // Back from Nomod (or still unpaid): confirm with Nomod in case its webhook hasn't arrived.
+    if (b.status === "HELD" || b.status === "EXPIRED" || b.paymentStatus === "PARTIALLY_PAID") {
+      const r = await checkBookingNomodPayments(c.env, c.get("db"), b).catch((e) => { console.error("[packages] Nomod check", e); return []; });
+      if (r.some((x) => x.outcome === "PAID")) b = await bookingByToken(c, c.req.param("reference"), c.req.query("t"));
+    }
     const [pkg] = await c.get("db").select({ slug: tourPackages.slug, heroImage: tourPackages.heroImage, inclusions: tourPackages.inclusions, cancellationPolicy: tourPackages.cancellationPolicy })
       .from(tourPackages).where(eq(tourPackages.id, b.packageId)).limit(1);
     c.header("Cache-Control", "no-store");

@@ -29,6 +29,8 @@ function Bookings() {
   const [rows, setRows] = useState<BookingRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [checking, setChecking] = useState(false);
+  const [checkMsg, setCheckMsg] = useState("");
 
   async function load(filters = f) {
     setLoading(true); setError("");
@@ -47,8 +49,19 @@ function Bookings() {
           <h1 style={ui.h1}>Package bookings</h1>
           <p style={ui.sub}>Holiday bookings from the website, agencies, partner API and offline sales.</p>
         </div>
-        <Link href="/package-bookings/new" style={{ ...ui.btn, background: "#FFB005", color: "#1e293b", textDecoration: "none" }}>+ Offline booking</Link>
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+          <button style={ui.ghost} disabled={checking} title="Ask Nomod about every unpaid payment link from the last 3 days" onClick={async () => {
+            setChecking(true); setCheckMsg(""); setError("");
+            try {
+              const r = await pkgApi<{ checked: number; paid: number; errors: number }>("/api/admin/package-bookings/check-payments", { method: "POST" });
+              setCheckMsg(`Checked ${r.checked} unpaid payment link${r.checked === 1 ? "" : "s"} with Nomod: ${r.paid} found paid and confirmed${r.errors ? `, ${r.errors} couldn't be checked` : ""}.`);
+              await load();
+            } catch (e: any) { setError(e.message); } finally { setChecking(false); }
+          }}>{checking ? "Checking with Nomod…" : "↻ Check payments with Nomod"}</button>
+          <Link href="/package-bookings/new" style={{ ...ui.btn, background: "#FFB005", color: "#1e293b", textDecoration: "none" }}>+ Offline booking</Link>
+        </div>
       </div>
+      {checkMsg && <div style={ui.ok}>{checkMsg}</div>}
 
       <form onSubmit={(e) => { e.preventDefault(); void load(); }} style={{ ...ui.card, display: "flex", gap: 8, flexWrap: "wrap", alignItems: "flex-end" }}>
         <label style={{ ...ui.label, flex: "1 1 200px" }}>Search<input style={ui.input} value={f.q} onChange={(e) => setF({ ...f, q: e.target.value })} placeholder="Reference, name, email, phone, package" /></label>
