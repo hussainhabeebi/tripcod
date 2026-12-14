@@ -69,7 +69,7 @@ async function checkPayments(env: Env, db: Db, tenantId: string, rows: PaymentRo
 
 function pendingNomod(bookingIds: string[], since?: Date) {
   return and(
-    inArray(packagePayments.packageBookingId, bookingIds), eq(packagePayments.gateway, "NOMOD"), eq(packagePayments.status, "PENDING"),
+    inArray(packagePayments.packageBookingId, bookingIds), eq(packagePayments.gateway, "NOMOD"), inArray(packagePayments.status, ["PENDING", "FAILED"]),
     since ? gte(packagePayments.createdAt, since) : undefined,
   );
 }
@@ -94,7 +94,7 @@ export async function sweepPackageNomodPayments(env: Env, db: Db, hours = 6) {
   const since = new Date(Date.now() - hours * 3600_000);
   const rows = await db.select({ pay: packagePayments, tenantId: packageBookings.tenantId }).from(packagePayments)
     .innerJoin(packageBookings, eq(packageBookings.id, packagePayments.packageBookingId))
-    .where(and(eq(packagePayments.gateway, "NOMOD"), eq(packagePayments.status, "PENDING"), gte(packagePayments.createdAt, since)))
+    .where(and(eq(packagePayments.gateway, "NOMOD"), inArray(packagePayments.status, ["PENDING", "FAILED"]), gte(packagePayments.createdAt, since)))
     .orderBy(desc(packagePayments.createdAt)).limit(100);
   const byTenant = new Map<string, PaymentRow[]>();
   for (const r of rows) byTenant.set(r.tenantId, [...(byTenant.get(r.tenantId) ?? []), r.pay]);

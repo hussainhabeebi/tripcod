@@ -695,9 +695,11 @@ export async function createPackagePaymentLink(env: Env, db: Db, b: PackageBooki
 
 export async function applyPackagePayment(env: Env, db: Db, paymentId: string, gatewayPaymentId?: string | null) {
   // Flip PENDING → SUCCESS once; a second webhook delivery changes nothing.
+  // FAILED too: a Nomod link stays open after a declined card, so the customer
+  // can retry on the same link and the later charge.completed must still count.
   const [pay] = await db.update(packagePayments)
     .set({ status: "SUCCESS", gatewayPaymentId: gatewayPaymentId ?? null, updatedAt: new Date() })
-    .where(and(eq(packagePayments.id, paymentId), eq(packagePayments.status, "PENDING")))
+    .where(and(eq(packagePayments.id, paymentId), inArray(packagePayments.status, ["PENDING", "FAILED"])))
     .returning();
   if (!pay) return { applied: false as const };
 
