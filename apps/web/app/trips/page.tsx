@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { apiCall, inr, readCustomerToken, STATUS_LABEL } from "../lib/customer-api";
 import styles from "./trips.module.css";
 import { HotelStays } from "./HotelStays";
+import { HolidayBookings } from "./HolidayBookings";
 
 interface TripRow {
   id: string; status: string; pnr: string | null; origin: string; destination: string;
@@ -37,8 +38,12 @@ function dateLabel(value: string | null) {
   });
 }
 
+type Tab = "hotels" | "flights" | "holidays";
+const TABS: Tab[] = ["hotels", "flights", "holidays"];
+const TAB_LABEL: Record<Tab, string> = { hotels: "Hotel Stays", flights: "Flight Bookings", holidays: "Holidays" };
+
 export default function TripsPage() {
-  const [bookingTab, setBookingTab] = useState<"hotels" | "flights">("hotels");
+  const [bookingTab, setBookingTab] = useState<Tab>("hotels");
   const [signedIn, setSignedIn] = useState<boolean | null>(null);
   const [loading, setLoading] = useState(true);
   const [trips, setTrips] = useState<TripRow[]>([]);
@@ -73,15 +78,17 @@ export default function TripsPage() {
       </section> : <>
         <div className={styles.bookingLayout}>
           <div className={styles.bookingTabs} role="tablist" aria-label="Booking type" aria-orientation="vertical">
-            {(["hotels", "flights"] as const).map((tab) => <button key={tab} type="button" role="tab"
+            {TABS.map((tab) => <button key={tab} type="button" role="tab"
               id={`booking-tab-${tab}`} aria-controls={`booking-panel-${tab}`} aria-selected={bookingTab === tab}
               tabIndex={bookingTab === tab ? 0 : -1} className={`${styles.bookingTab} ${bookingTab === tab ? styles.bookingTabActive : ""}`}
               onClick={() => setBookingTab(tab)} onKeyDown={(event) => {
                 if (!["ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)) return;
                 event.preventDefault();
-                const next = event.key === "Home" ? "hotels" : event.key === "End" ? "flights" : tab === "hotels" ? "flights" : "hotels";
+                const i = TABS.indexOf(tab);
+                const next = event.key === "Home" ? TABS[0] : event.key === "End" ? TABS[TABS.length - 1]
+                  : TABS[(i + (event.key === "ArrowDown" ? 1 : TABS.length - 1)) % TABS.length];
                 setBookingTab(next); document.getElementById(`booking-tab-${next}`)?.focus();
-              }}>{tab === "hotels" ? "Hotel Stays" : "Flight Bookings"}</button>)}
+              }}>{TAB_LABEL[tab]}</button>)}
           </div>
           <div className={styles.bookingContent}>
           <div role="tabpanel" id="booking-panel-hotels" aria-labelledby="booking-tab-hotels" hidden={bookingTab !== "hotels"} tabIndex={0}>
@@ -103,6 +110,9 @@ export default function TripsPage() {
               {trips.length ? <button type="button" className={styles.secondaryAction} onClick={() => setFilter("all")}>View all bookings</button>
                 : <a className={styles.primaryAction} href="/">Search flights</a>}
             </section>}
+          </div>
+          <div role="tabpanel" id="booking-panel-holidays" aria-labelledby="booking-tab-holidays" hidden={bookingTab !== "holidays"} tabIndex={0}>
+            {bookingTab === "holidays" && <HolidayBookings />}
           </div>
           </div>
         </div>

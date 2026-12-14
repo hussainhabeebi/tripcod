@@ -40,6 +40,7 @@ import { partnerRoutes }       from "./routes/partner.js";
 import { partnerPackageRoutes } from "./routes/partner-packages.js";
 import { packagePublicRoutes } from "./routes/packages.js";
 import { agentPackageRoutes }  from "./routes/agent-packages.js";
+import { customerPackageRoutes } from "./routes/customer-packages.js";
 import { packageAiPublicRoutes, packageAiPartnerRoutes } from "./routes/package-ai.js";
 import { packageOpsPublicRoutes } from "./routes/package-ops.js";
 import { sweepPackages }       from "./lib/packages.js";
@@ -133,6 +134,7 @@ app.route("/api/profile/wallet", customerWalletRoutes);
 app.route("/api/profile/trips",   customerTripRoutes);
 app.route("/api/profile/account", customerAccountRoutes);
 app.route("/api/profile/support", customerSupportRoutes);
+app.route("/api/profile/package-bookings", customerPackageRoutes);
 app.route("/api/profile",  profileRoutes);
 
 app.notFound((c) => c.json({ error: "Not found" }, 404));

@@ -11,6 +11,7 @@ interface BookingRow {
   paxCount: number; currency: string; totalAmount: number; paidAmount: number; payableAmount: number; outstandingAmount: number;
   agentCommission: number; refundAmount: number; balanceDueDate: string | null; holdExpiresAt: string | null;
   contact: { name: string; email: string; phone: string }; createdAt: string;
+  dateChangeRequest: { travelDate: string } | null;
 }
 
 const STATUSES = ["", "HELD", "CONFIRMED", "COMPLETED", "CANCELLED", "EXPIRED"];
@@ -24,7 +25,7 @@ export default function PackageBookingsPage() {
 
 function Bookings() {
   const params = useSearchParams();
-  const [f, setF] = useState({ status: "", paymentStatus: "", channel: "", q: "", from: "", to: "", departureId: params.get("departureId") ?? "", packageId: params.get("packageId") ?? "" });
+  const [f, setF] = useState({ request: "", status: "", paymentStatus: "", channel: "", q: "", from: "", to: "", departureId: params.get("departureId") ?? "", packageId: params.get("packageId") ?? "" });
   const [rows, setRows] = useState<BookingRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -52,6 +53,7 @@ function Bookings() {
       <form onSubmit={(e) => { e.preventDefault(); void load(); }} style={{ ...ui.card, display: "flex", gap: 8, flexWrap: "wrap", alignItems: "flex-end" }}>
         <label style={{ ...ui.label, flex: "1 1 200px" }}>Search<input style={ui.input} value={f.q} onChange={(e) => setF({ ...f, q: e.target.value })} placeholder="Reference, name, email, phone, package" /></label>
         <label style={ui.label}>Status<select style={ui.input} value={f.status} onChange={(e) => upd("status", e.target.value)}>{STATUSES.map((s) => <option key={s} value={s}>{s ? label(s) : "All"}</option>)}</select></label>
+        <label style={ui.label}>Requests<select style={ui.input} value={f.request} onChange={(e) => upd("request", e.target.value)}><option value="">All</option><option value="DATE_CHANGE">Date change requested</option></select></label>
         <label style={ui.label}>Payment<select style={ui.input} value={f.paymentStatus} onChange={(e) => upd("paymentStatus", e.target.value)}>{PAY.map((s) => <option key={s} value={s}>{s ? label(s) : "All"}</option>)}</select></label>
         <label style={ui.label}>Channel<select style={ui.input} value={f.channel} onChange={(e) => upd("channel", e.target.value)}>{CHANNELS.map((s) => <option key={s} value={s}>{s ? CHANNEL_LABEL[s] : "All"}</option>)}</select></label>
         <label style={ui.label}>Travel from<input type="date" style={ui.input} value={f.from} onChange={(e) => upd("from", e.target.value)} /></label>
@@ -74,7 +76,7 @@ function Bookings() {
                   <td style={ui.td}>{b.contact.name}<div style={ui.muted}>{b.contact.phone}</div></td>
                   <td style={ui.td}>{b.paxCount}</td>
                   <td style={ui.td}>{CHANNEL_LABEL[b.channel] ?? b.channel}</td>
-                  <td style={ui.td}><Badge value={b.status} />{b.status === "HELD" && b.holdExpiresAt && <div style={ui.muted}>until {fmtDateTime(b.holdExpiresAt)}</div>}</td>
+                  <td style={ui.td}><Badge value={b.status} />{b.status === "HELD" && b.holdExpiresAt && <div style={ui.muted}>until {fmtDateTime(b.holdExpiresAt)}</div>}{b.dateChangeRequest && <div style={{ color: "#fbbf24", fontSize: 12, fontWeight: 700 }}>Date change → {fmtDate(b.dateChangeRequest.travelDate)}</div>}</td>
                   <td style={ui.td}><Badge value={b.paymentStatus} /></td>
                   <td style={ui.td}>{fmtMoney(b.totalAmount, b.currency)}</td>
                   <td style={ui.td}>{fmtMoney(b.paidAmount, b.currency)}</td>

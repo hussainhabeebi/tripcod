@@ -2,9 +2,10 @@
 
 import { useEffect, useState } from "react";
 import { useSearchParams } from "next/navigation";
-import { accessTokenKey, docsUrl, formatDate, formatMoney, holidayApi, titleCase, trackConversion, type Booking, type CancellationTier } from "../../lib";
+import { accessTokenKey, docsUrl, formatDate, formatMoney, holidayApi, titleCase, trackConversion, type Booking, type BookingActions, type CancellationTier } from "../../lib";
+import { ManageBooking } from "./ManageBooking";
 
-interface Response { booking: Booking; package: { slug: string; heroImage: string | null; inclusions: string[]; cancellationPolicy: CancellationTier[] } | null }
+interface Response { booking: Booking; package: { slug: string; heroImage: string | null; inclusions: string[]; cancellationPolicy: CancellationTier[] } | null; actions?: BookingActions }
 
 const STATUS: Record<Booking["status"], { label: string; tone: string; text: string }> = {
   HELD: { label: "Awaiting payment", tone: "amber", text: "Your seats are held. Complete payment to confirm the booking." },
@@ -153,8 +154,14 @@ export default function BookingStatus({ reference }: { reference: string }) {
               {[...data.package.cancellationPolicy].sort((a, c) => c.daysBefore - a.daysBefore).map((t) => <li key={t.daysBefore}>{t.refundPercent}% refund if cancelled {t.daysBefore}+ days before travel</li>)}
             </ul>
           )}
-          <p className="hol-fine">Need a change or cancellation? <a href="/support">Contact support</a> with reference {b.reference}.</p>
+          <p className="hol-fine">Need any other change? <a href="/support">Contact support</a> with reference {b.reference}.</p>
         </section>
+
+        {token && data.actions && <ManageBooking booking={b} actions={data.actions} token={token} packageSlug={data.package?.slug ?? null}
+          onChanged={(booking) => setData((d) => (d ? { ...d, booking } : d))} reload={async () => {
+            const d = await holidayApi<Response>(`/bookings/${encodeURIComponent(reference)}?t=${encodeURIComponent(token)}`, { cache: "no-store" });
+            setData(d);
+          }} />}
 
         {token && (
           <section className="hol-panel" aria-labelledby="docs">
