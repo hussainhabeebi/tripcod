@@ -484,3 +484,74 @@
   .hol-chat-fab { bottom: 84px; }
   .hol-plan-form .hol-plan-grid { grid-template-columns: 1fr; }
 }
+
+/* ── Travellers step ─────────────────────────────────────────────────────── */
+.hol-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.hol-pax-panel { padding: 24px; box-shadow: 0 1px 2px rgba(15, 23, 42, .04); }
+.hol-pax-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 18px; }
+.hol-pax-top h2 { margin: 0 0 4px; font-size: 20px; letter-spacing: -.01em; }
+.hol-pax-top .hol-muted { margin: 0; font-size: 14px; }
+.hol-pax-count { flex: none; padding: 6px 12px; border-radius: 999px; background: #f1f5f9; color: #334155; font-size: 13px; font-weight: 800; white-space: nowrap; }
+.hol-pax-list { display: grid; gap: 12px; }
+.hol-pax-card { margin: 0; min-width: 0; padding: 16px; border: 1px solid #e6eaf0; border-radius: 16px; background: #fcfdfe; transition: border-color .15s, box-shadow .15s, background .15s; }
+.hol-pax-card:focus-within { border-color: #cbd5e1; background: #fff; box-shadow: 0 8px 24px rgba(15, 23, 42, .07); }
+.hol-pax-head { display: flex; align-items: center; gap: 12px; margin-bottom: 14px; }
+.hol-pax-avatar { flex: none; display: grid; place-items: center; width: 42px; height: 42px; border-radius: 50%; background: #e2e8f0; color: #1e293b; font-size: 15px; font-weight: 800; letter-spacing: .02em; }
+.hol-pax-avatar.is-child { background: #dbeafe; color: #1e40af; }
+.hol-pax-avatar.is-infant { background: #fce7f3; color: #9d174d; }
+.hol-pax-who { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.hol-pax-who strong { overflow: hidden; color: #0f172a; font-size: 15.5px; text-overflow: ellipsis; white-space: nowrap; }
+.hol-pax-who > span { display: flex; flex-wrap: wrap; gap: 6px; }
+.hol-pax-tag { padding: 2px 8px; border-radius: 999px; background: #f1f5f9; color: #475569; font-size: 11px; font-weight: 800; letter-spacing: .03em; text-transform: uppercase; }
+.hol-pax-tag.is-child { background: #eff6ff; color: #1d4ed8; }
+.hol-pax-tag.is-infant { background: #fdf2f8; color: #be185d; }
+.hol-pax-tag.is-lead { background: #fef3c7; color: #92400e; }
+.hol-pax-remove { display: inline-flex; align-items: center; gap: 6px; margin-inline-start: auto; min-height: 36px; padding: 0 12px; border: 1px solid transparent; border-radius: 999px; background: transparent; color: #64748b; font: inherit; font-size: 13px; font-weight: 700; cursor: pointer; transition: background .15s, color .15s; }
+.hol-pax-remove:hover { background: #fef2f2; color: #b91c1c; }
+.hol-pax-remove:focus-visible { outline: 3px solid var(--color-accent, #FFD25E); outline-offset: 2px; }
+.hol-pax-fields { display: grid; grid-template-columns: 112px minmax(0, 1fr) minmax(0, 1fr); gap: 12px; }
+
+.hol-in { display: flex; flex-direction: column; gap: 6px; min-width: 0; color: #334155; font-size: 13px; font-weight: 700; }
+.hol-in small { color: #94a3b8; font-weight: 600; }
+.hol-in input, .hol-in select, .hol-in textarea {
+  width: 100%; min-height: 48px; padding: 12px 14px; border: 1.5px solid #dde3ea; border-radius: 12px; background: #fff; color: #0f172a;
+  font: inherit; font-size: 15px; font-weight: 500; transition: border-color .15s, box-shadow .15s;
+}
+.hol-in select { appearance: none; padding-inline-end: 36px; cursor: pointer;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20' fill='none' stroke='%2364748b' stroke-width='2' stroke-linecap='round'%3E%3Cpath d='M6 8l4 4 4-4'/%3E%3C/svg%3E");
+  background-repeat: no-repeat; background-position: right 12px center; background-size: 18px; }
+[dir="rtl"] .hol-in select { background-position: left 12px center; }
+.hol-in textarea { min-height: 96px; resize: vertical; line-height: 1.5; }
+.hol-in input::placeholder, .hol-in textarea::placeholder { color: #a3adba; }
+.hol-in input:hover, .hol-in select:hover, .hol-in textarea:hover { border-color: #c5cdd8; }
+.hol-in input:focus, .hol-in select:focus, .hol-in textarea:focus { outline: 0; border-color: var(--color-primary); box-shadow: 0 0 0 4px var(--color-accent-ring, #FFEFC2); }
+.hol-contact-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px 16px; }
+.hol-in-wide { grid-column: 1 / -1; }
+
+.hol-pax-add { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 16px; margin-top: 14px; padding: 14px 16px; border: 1.5px dashed #cfd7e1; border-radius: 16px; background: #f8fafc; }
+.hol-pax-add-label { color: #334155; font-size: 14px; font-weight: 800; }
+.hol-pax-add-btns { display: flex; flex-wrap: wrap; gap: 8px; }
+.hol-pax-add-btns button { display: inline-flex; align-items: center; gap: 6px; min-height: 42px; padding: 0 16px; border: 1.5px solid #d5dbe3; border-radius: 999px; background: #fff; color: #0f172a; font: inherit; font-size: 14px; font-weight: 800; cursor: pointer; transition: border-color .15s, transform .1s, box-shadow .15s; }
+.hol-pax-add-btns button > span { color: var(--color-primary); font-size: 18px; line-height: 1; }
+.hol-pax-add-btns button small { color: #94a3b8; font-size: 11.5px; font-weight: 600; }
+.hol-pax-add-btns button:hover { border-color: var(--color-primary); box-shadow: 0 4px 12px rgba(15, 23, 42, .08); }
+.hol-pax-add-btns button:active { transform: scale(.97); }
+.hol-pax-add-btns button:focus-visible { outline: 3px solid var(--color-accent, #FFD25E); outline-offset: 2px; }
+.hol-pax-note { margin: 12px 0 0; padding: 10px 14px; border-radius: 12px; background: #f0fdf4; color: #166534; font-size: 13.5px; font-weight: 600; }
+.hol-pax-note.is-warn { background: #fffbeb; color: #92400e; }
+
+@media (max-width: 760px) {
+  .hol-pax-panel { padding: 18px 16px; border-radius: 16px; }
+  .hol-pax-top { flex-wrap: wrap; margin-bottom: 14px; }
+  .hol-pax-top h2 { font-size: 18px; }
+  .hol-pax-card { padding: 14px; }
+  .hol-pax-fields { grid-template-columns: 96px minmax(0, 1fr); gap: 10px; }
+  .hol-in-last { grid-column: 1 / -1; }
+  .hol-pax-remove span { display: none; }
+  .hol-pax-remove { width: 36px; padding: 0; justify-content: center; border-color: #e2e8f0; }
+  .hol-contact-grid { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  .hol-in input, .hol-in select, .hol-in textarea { font-size: 16px; } /* stops iOS zooming into fields */
+  .hol-pax-add { flex-direction: column; align-items: stretch; }
+  .hol-pax-add-btns { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .hol-pax-add-btns button { flex-direction: column; gap: 0; min-height: 56px; padding: 6px 4px; border-radius: 14px; }
+}
