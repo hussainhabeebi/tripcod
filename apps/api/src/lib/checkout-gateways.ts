@@ -1,14 +1,16 @@
 // Starts a hosted checkout (Nomod payment link or PhonePe PG v2 order) for a
-// flight booking and reconciles PhonePe orders against the status API. The
+// flight booking and reconciles PhonePe orders (status API) and Nomod links (charges API). The
 // amount always comes from the server-side booking row. (Hotel orders use the
 // same gateways through hotel-order-store.ts.)
 
 import type { Db } from "@tripcod/db";
 import { payments } from "@tripcod/db/schema";
-import { and, desc, eq, inArray } from "drizzle-orm";
+import { and, desc, eq, gte, inArray } from "drizzle-orm";
 import { HTTPException } from "hono/http-exception";
 import type { Env } from "../types.js";
-import { capturePayment, logPaymentEvent, markPaymentFailed, type CaptureOutcome, type PaymentRow } from "./payment-core.js";
+import { capturePayment, logPaymentEvent, markPaymentFailed, tenantOf, type CaptureOutcome, type PaymentRow } from "./payment-core.js";
+import { fetchLinkCharges, nomodCheckThrottled, paidChargeFor } from "./nomod-charges.js";
+import { resolveNomodApiKey } from "./payment-gateway.js";
 import { captureDeps } from "./payment-queue.js";
 import {
   createPhonePePayment, missingPhonePeSecrets, newMerchantOrderId, phonePeOrderStatus, resolvePhonePeConfig, toPaise, PhonePeError,
@@ -170,6 +172,45 @@ export async function reconcilePhonePe(db: Db, env: Env, payment: PaymentRow, so
 export async function latestPayment(db: Db, target: CheckoutTarget): Promise<PaymentRow | undefined> {
   const rows = await db.select().from(payments).where(targetWhere(target)).orderBy(desc(payments.createdAt)).limit(20);
   return rows.find((r) => ["SUCCESS", "REFUNDED", "PARTIAL_REFUND"].includes(r.status)) ?? rows[0];
+}
+
+// Nomod (card) payment: ask Nomod whether the link was paid, for when the webhook
+// never arrives. A FAILED row is checked too: the link stays open after a
+// declined card, so the customer can retry and pay on it.
+export async function reconcileNomod(db: Db, env: Env, payment: PaymentRow, source: string, opts: { throttle?: boolean } = {}): Promise<CaptureOutcome | "PENDING" | "SKIPPED"> {
+  if (payment.gateway !== "NOMOD" || !["PENDING", "FAILED"].includes(payment.status) || !payment.gatewayOrderId) return "SKIPPED";
+  if (opts.throttle && await nomodCheckThrottled(env.SESSIONS_KV, `nomod_check:${payment.id}`)) return "PENDING";
+  const tenantId = await tenantOf(db, payment);
+  const apiKey = tenantId ? await resolveNomodApiKey(env, tenantId) : "";
+  if (!apiKey) return "SKIPPED";
+  const charge = paidChargeFor(payment, await fetchLinkCharges(apiKey, payment.gatewayOrderId));
+  if (!charge) return "PENDING";
+  console.info(`[nomod] ${source}: charge ${charge.id} paid flight payment ${payment.id}`);
+  return capturePayment(db, env, {
+    paymentId: payment.id,
+    gatewayPaymentId: charge.id ?? payment.gatewayOrderId,
+    paidAmount: Number(charge.total), paidCurrency: charge.currency,
+    source, raw: { chargeId: charge.id, status: charge.status, total: charge.total, currency: charge.currency },
+  }, captureDeps(env));
+}
+
+export async function pendingNomod(db: Db, target: CheckoutTarget): Promise<PaymentRow[]> {
+  return db.select().from(payments).where(and(targetWhere(target), eq(payments.gateway, "NOMOD"), inArray(payments.status, ["PENDING", "FAILED"])))
+    .orderBy(desc(payments.createdAt)).limit(3);
+}
+
+// Cron / admin: unpaid Nomod links for flights created in the last `hours`.
+export async function sweepFlightNomodPayments(db: Db, env: Env, hours = 6) {
+  const rows = await db.select().from(payments).where(and(eq(payments.gateway, "NOMOD"), inArray(payments.status, ["PENDING", "FAILED"]),
+    gte(payments.createdAt, new Date(Date.now() - hours * 3600_000)))).orderBy(desc(payments.createdAt)).limit(100);
+  let paid = 0, errors = 0;
+  for (const p of rows) {
+    try {
+      const outcome = await reconcileNomod(db, env, p, "NOMOD_STATUS_CHECK");
+      if (outcome !== "PENDING" && outcome !== "SKIPPED") paid += 1;
+    } catch (err) { errors += 1; console.error("[nomod] flight check failed", p.id, err instanceof Error ? err.message : err); }
+  }
+  return { checked: rows.length, paid, errors };
 }
 
 export async function pendingPhonePe(db: Db, target: CheckoutTarget): Promise<PaymentRow[]> {

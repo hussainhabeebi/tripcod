@@ -77,6 +77,8 @@ export interface HotelOrderDeps {
   walletDebited?: (paymentRef: string) => Promise<boolean>;
   // PhonePe order status (the source of truth for a UPI payment; webhooks only trigger it).
   phonepeStatus?: (merchantOrderId: string) => Promise<{ state: string; amountPaise: number; transactionId: string | null } | null>;
+  // Nomod link paid for this amount? (charge id, or null; throttled) — for when the webhook never arrives.
+  nomodPaid?: (linkId: string, amount: number, currency: string) => Promise<{ chargeId: string | null } | null>;
   // Admin → Transactions ledger (Neon payment_events).
   ledger?: (order: HotelOrder, event: string, fields?: { status?: string; amount?: number | string; gatewayRef?: string | null; message?: string }) => Promise<void>;
   now?:    () => number;
@@ -390,6 +392,16 @@ export async function reconcilePhonePePayment(deps: HotelOrderDeps, order: Hotel
   return order;
 }
 
+// A Nomod (card) payment the webhook didn't confirm: ask Nomod's charges API.
+// The link stays open after a declined card, so a later success still counts.
+export async function reconcileNomodPayment(deps: HotelOrderDeps, order: HotelOrder): Promise<HotelOrder> {
+  if (order.paymentStatus !== "PENDING" || order.paymentGateway !== "NOMOD" || !order.paymentOrderId || !deps.nomodPaid) return order;
+  const paid = await deps.nomodPaid(order.paymentOrderId, Number(order.amount), order.currency)
+    .catch((err) => { console.error(`[hotel-order] Nomod status ${order.paymentOrderId}`, err); return null; });
+  if (!paid) return order;
+  return (await recordPaid(deps, order, paid.chargeId || order.paymentOrderId)) ?? order;
+}
+
 // Sends a paid order to TripJack: book (instant) or confirm-book (hold). Safe to
 // call repeatedly (queue retries, recovery): only the first call submits.
 export async function processPaidOrder(deps: HotelOrderDeps, orderId: string): Promise<HotelOrder | null> {
@@ -432,6 +444,7 @@ export async function reconcileWalletPayment(deps: HotelOrderDeps, order: HotelO
 export async function refreshOrder(deps: HotelOrderDeps, order: HotelOrder, force = false): Promise<HotelOrder> {
   order = await reconcileWalletPayment(deps, order);
   order = await reconcilePhonePePayment(deps, order);
+  order = await reconcileNomodPayment(deps, order);
   const now = deps.now?.() ?? Date.now();
   // Paid but never sent (queue message lost): recover after a minute.
   if (order.paymentStatus === "PAID" && order.paidAt && now - order.paidAt.getTime() > 60_000

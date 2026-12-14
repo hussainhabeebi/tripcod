@@ -25,7 +25,8 @@ import { adminRoutes }         from "./routes/admin/index.js";
 import { webhookRoutes }       from "./routes/webhooks/index.js";
 import { TenantRateLimiter }   from "./lib/rate-limiter.js";
 import { handleBookingQueue, handleNotifyQueue } from "./queue-consumer.js";
-import { sweepExpiredHolds } from "./lib/hotel-order-store.js";
+import { sweepExpiredHolds, sweepHotelNomodPayments } from "./lib/hotel-order-store.js";
+import { sweepFlightNomodPayments } from "./lib/checkout-gateways.js";
 
 // Must match the hold-expiry entry in wrangler.toml [triggers].
 const HOLD_EXPIRY_CRON = "*/15 * * * *";
@@ -169,9 +170,15 @@ export default {
   // hotel holds past their deadline. Every 4 hours: fare alerts and exchange rates.
   async scheduled(event: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
     ctx.waitUntil(sweepExpiredHolds(env).then((r) => console.info("[hotel-hold-expiry] sweep", r)).catch((err) => console.error("[hotel-hold-expiry] sweep", err)));
-    // Holiday package payments Nomod's webhook didn't confirm: ask Nomod (recent links every 15 min, 7 days every 4 h).
-    ctx.waitUntil(sweepPackageNomodPayments(env, createDb(env.DATABASE_URL), event.cron === HOLD_EXPIRY_CRON ? 6 : 168)
+    // Nomod payments the webhook didn't confirm: ask Nomod (recent links every 15 min, 7 days every 4 h).
+    // Flights and hotels the same way.
+    const nomodHours = event.cron === HOLD_EXPIRY_CRON ? 6 : 168;
+    ctx.waitUntil(sweepPackageNomodPayments(env, createDb(env.DATABASE_URL), nomodHours)
       .then((r) => console.info("[packages] Nomod payment check", r)).catch((err) => console.error("[packages] Nomod payment check", err)));
+    ctx.waitUntil(sweepFlightNomodPayments(createDb(env.DATABASE_URL), env, nomodHours)
+      .then((r) => console.info("[flights] Nomod payment check", r)).catch((err) => console.error("[flights] Nomod payment check", err)));
+    ctx.waitUntil(sweepHotelNomodPayments(env, createDb(env.DATABASE_URL), nomodHours)
+      .then((r) => console.info("[hotels] Nomod payment check", r)).catch((err) => console.error("[hotels] Nomod payment check", err)));
     if (event.cron === HOLD_EXPIRY_CRON) return;
     ctx.waitUntil(sweepFareAlerts(env).then((r) => console.info("[fare-alert-sweep]", r)).catch((err) => console.error("[fare-alert-sweep]", err)));
     // Automatic exchange rates (INR ↔ GCC currencies, USD) for prices and AED payments.

@@ -623,6 +623,40 @@ test("UPI: a failed PhonePe order frees the payment slot for a retry", async () 
   assert.ok(await claimPayment(store, o, "NOMOD", null), "customer can pay again");
 });
 
+// ── Card (Nomod) without webhook ────────────────────────────────────────────
+
+test("Nomod: a paid link is confirmed from Nomod's charges API when the webhook never comes; queued once", async () => {
+  const { reconcileNomodPayment } = await import("../src/lib/hotel-orders.js");
+  const store = newStore();
+  const { d, queued } = deps(store, {});
+  let paid: { chargeId: string | null } | null = null;
+  const asked: [string, number, string][] = [];
+  d.nomodPaid = async (link, amount, currency) => { asked.push([link, amount, currency]); return paid; };
+  const order = await newOrder(store, "INSTANT");
+  const slot = (await claimPayment(store, order, "NOMOD", "lnk_123"))!;
+  assert.equal((await reconcileNomodPayment(d, slot)).paymentStatus, "PENDING");
+  assert.deepEqual(asked[0], ["lnk_123", Number(order.amount), order.currency]);
+
+  paid = { chargeId: "chg_9" };
+  const o = await refreshOrder(d, (await store.get(slot.id))!);
+  assert.equal(o.paymentStatus, "PAID");
+  assert.equal(o.paymentRef, "chg_9");
+  await refreshOrder(d, o);                   // page reload / late webhook: no second booking
+  assert.deepEqual(queued, [slot.id]);
+});
+
+test("Nomod check leaves other gateways and settled orders alone", async () => {
+  const { reconcileNomodPayment } = await import("../src/lib/hotel-orders.js");
+  const store = newStore();
+  const { d } = deps(store, {});
+  let calls = 0;
+  d.nomodPaid = async () => { calls += 1; return { chargeId: "x" }; };
+  const order = await newOrder(store, "INSTANT");
+  const upi = (await claimPayment(store, order, "PHONEPE", "TCHU_X"))!;
+  assert.equal((await reconcileNomodPayment(d, upi)).paymentStatus, "PENDING");
+  assert.equal(calls, 0);
+});
+
 test("UPI refunds only use the credentials of the order's PhonePe environment", async () => {
   const { refundHotelPayment } = await import("../src/lib/hotel-order-store.js");
   const db: any = { insert: () => ({ values: async () => {} }) };
