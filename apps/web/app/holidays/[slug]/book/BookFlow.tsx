@@ -115,6 +115,78 @@ export default function BookFlow({ pkg, initialDeparture, initialDate, initialRo
     setRoom(i, { adults, childrenWithBed: Math.max(0, ROOM_BEDS[r.roomType] - adults) });
   }
 
+  // Add / remove travellers on the names step by adjusting the rooms they sleep in.
+  const [paxNote, setPaxNote] = useState<{ ok: boolean; text: string } | null>(null);
+  function addTraveller(type: Traveller["type"]) {
+    const rooms = s.rooms.map((r) => ({ ...r }));
+    const allowed = (t?: RoomType) => !!t && roomTypes.includes(t);
+    const UP: Partial<Record<RoomType, RoomType>> = { SINGLE: "TWIN", TWIN: "TRIPLE" };
+    let added = type === "INFANT" ? 0 : 1;
+    let text = "";
+    if (type === "ADULT") {
+      const i = rooms.findIndex((r) => allowed(UP[r.roomType]));
+      if (i >= 0) {
+        rooms[i] = { ...rooms[i], roomType: UP[rooms[i].roomType]!, adults: rooms[i].adults + 1 };
+        text = `Added an adult. Room ${i + 1} is now a ${ROOM_LABEL[rooms[i].roomType].toLowerCase()}.`;
+      } else {
+        if (rooms.length >= 10) { setPaxNote({ ok: false, text: "That's the most rooms for one booking. Send us an enquiry for larger groups." }); return; }
+        const t = allowed("SINGLE") ? "SINGLE" : roomTypes[0] ?? "TWIN";
+        rooms.push(defaultRoom(t));
+        added = ROOM_BEDS[t];
+        text = added > 1 ? `Added a ${ROOM_LABEL[t].toLowerCase()} for ${added} adults.` : `Added an adult in a new ${ROOM_LABEL[t].toLowerCase()}.`;
+      }
+    } else if (type === "CHILD") {
+      const i = rooms.findIndex((r) => r.childrenNoBed < 2);
+      if (i < 0) { setPaxNote({ ok: false, text: "Every room already has 2 children without a bed. Go back to Dates & rooms to add a room." }); return; }
+      rooms[i] = { ...rooms[i], childrenNoBed: rooms[i].childrenNoBed + 1 };
+      text = `Added a child sharing room ${i + 1} (no extra bed). Need a bed? Change it in Dates & rooms.`;
+    } else {
+      const i = rooms.findIndex((r) => r.infants < 2);
+      if (i < 0) { setPaxNote({ ok: false, text: "Every room already has 2 infants. Go back to Dates & rooms to add a room." }); return; }
+      rooms[i] = { ...rooms[i], infants: rooms[i].infants + 1 };
+      text = `Added an infant in room ${i + 1}.`;
+    }
+    if (pax + added > pkg.booking.maxPax) { setPaxNote({ ok: false, text: `At most ${pkg.booking.maxPax} travellers per booking. Send us an enquiry for larger groups.` }); return; }
+    setError("");
+    setPaxNote({ ok: true, text: `${text} The price updates when you continue.` });
+    update({ rooms });
+  }
+  function removeTraveller(idx: number) {
+    const t = s.travellers[idx];
+    if (!t) return;
+    const rooms = s.rooms.map((r) => ({ ...r }));
+    const allowed = (x?: RoomType) => !!x && roomTypes.includes(x);
+    const DOWN: Partial<Record<RoomType, RoomType>> = { TRIPLE: "TWIN", TWIN: "SINGLE" };
+    const fail = (text: string) => setPaxNote({ ok: false, text });
+    let i = -1;
+    if (t.type === "ADULT") {
+      if (counts.adults <= 1) return fail("A booking needs at least one adult.");
+      i = rooms.findLastIndex((r) => r.adults > 1 && allowed(DOWN[r.roomType]));
+      if (i >= 0) rooms[i] = { ...rooms[i], roomType: DOWN[rooms[i].roomType]!, adults: rooms[i].adults - 1 };
+      else {
+        i = rooms.findLastIndex((r) => r.adults === 1 && ROOM_BEDS[r.roomType] === 1 && !r.childrenNoBed && !r.infants);
+        if (i < 0 || rooms.length < 2) return fail("This room type can't hold fewer adults. Change rooms in Dates & rooms instead.");
+        rooms.splice(i, 1);
+      }
+    } else if (t.type === "CHILD") {
+      i = rooms.findLastIndex((r) => r.childrenNoBed > 0);
+      if (i >= 0) rooms[i] = { ...rooms[i], childrenNoBed: rooms[i].childrenNoBed - 1 };
+      else {
+        i = rooms.findLastIndex((r) => r.childrenWithBed > 0 && allowed(DOWN[r.roomType]));
+        if (i < 0) return fail("Change rooms in Dates & rooms to remove this child.");
+        rooms[i] = { ...rooms[i], roomType: DOWN[rooms[i].roomType]!, childrenWithBed: rooms[i].childrenWithBed - 1 };
+      }
+    } else {
+      i = rooms.findLastIndex((r) => r.infants > 0);
+      if (i < 0) return;
+      rooms[i] = { ...rooms[i], infants: rooms[i].infants - 1 };
+    }
+    const nextPax = rooms.reduce((n, r) => n + r.adults + r.childrenWithBed + r.childrenNoBed, 0);
+    if (nextPax < pkg.booking.minPax) return fail(`This holiday needs at least ${pkg.booking.minPax} travellers.`);
+    setPaxNote({ ok: true, text: "Traveller removed. The price updates when you continue." });
+    update({ rooms, travellers: s.travellers.filter((_, j) => j !== idx) });
+  }
+
   const roomErrors = s.rooms.map(roomProblem);
   const tripProblem = fixed && !s.departureId ? "Choose a departure date."
     : !fixed && (!s.travelDate || s.travelDate < minDate) ? `Choose a travel date from ${formatDate(minDate)}.`
@@ -342,37 +414,80 @@ export default function BookFlow({ pkg, initialDeparture, initialDate, initialRo
 
           {s.step === "travellers" && (
             <>
-              <section className="hol-panel" aria-labelledby="tv">
-                <h2 id="tv">Traveller names</h2>
-                <p className="hol-muted">Enter names exactly as on each passport.</p>
-                {s.travellers.map((t, i) => (
-                  <fieldset key={i} className="hol-traveller">
-                    <legend>Traveller {i + 1} · {t.type === "ADULT" ? "Adult" : t.type === "CHILD" ? "Child" : "Infant"}</legend>
-                    <div className="hol-form-grid hol-form-grid-3">
-                      <label><span>Title</span>
-                        <select value={t.title ?? ""} onChange={(e) => update({ travellers: s.travellers.map((x, j) => (j === i ? { ...x, title: e.target.value } : x)) })}>
-                          {(t.type === "ADULT" ? ["MR", "MRS", "MS"] : ["", "MSTR", "MISS"]).map((o) => <option key={o} value={o}>{o ? o.charAt(0) + o.slice(1).toLowerCase() : "—"}</option>)}
-                        </select>
-                      </label>
-                      <label><span>First name</span><input value={t.firstName} required maxLength={80} autoComplete={i === 0 ? "given-name" : "off"} onChange={(e) => update({ travellers: s.travellers.map((x, j) => (j === i ? { ...x, firstName: e.target.value } : x)) })} /></label>
-                      <label><span>Last name</span><input value={t.lastName} required maxLength={80} autoComplete={i === 0 ? "family-name" : "off"} onChange={(e) => update({ travellers: s.travellers.map((x, j) => (j === i ? { ...x, lastName: e.target.value } : x)) })} /></label>
-                    </div>
-                  </fieldset>
-                ))}
+              <section className="hol-panel hol-pax-panel" aria-labelledby="tv">
+                <div className="hol-pax-top">
+                  <div>
+                    <h2 id="tv">Who&apos;s travelling?</h2>
+                    <p className="hol-muted">Enter names exactly as they appear on each passport.</p>
+                  </div>
+                  <span className="hol-pax-count">{s.travellers.length} traveller{s.travellers.length === 1 ? "" : "s"}</span>
+                </div>
+                <div className="hol-pax-list">
+                  {s.travellers.map((t, i) => {
+                    const name = [t.firstName.trim(), t.lastName.trim()].filter(Boolean).join(" ");
+                    const initials = (t.firstName.trim().charAt(0) + t.lastName.trim().charAt(0)).toUpperCase();
+                    const typeLabel = t.type === "ADULT" ? "Adult" : t.type === "CHILD" ? "Child" : "Infant";
+                    const setT = (patch: Partial<Traveller>) => update({ travellers: s.travellers.map((x, j) => (j === i ? { ...x, ...patch } : x)) });
+                    return (
+                      <fieldset key={i} className="hol-pax-card">
+                        <legend className="hol-sr">Traveller {i + 1}, {typeLabel}</legend>
+                        <div className="hol-pax-head">
+                          <span className={`hol-pax-avatar is-${t.type.toLowerCase()}`} aria-hidden="true">{initials || i + 1}</span>
+                          <div className="hol-pax-who">
+                            <strong>{name || `Traveller ${i + 1}`}</strong>
+                            <span><span className={`hol-pax-tag is-${t.type.toLowerCase()}`}>{typeLabel}</span>{i === 0 && <span className="hol-pax-tag is-lead">Lead traveller</span>}</span>
+                          </div>
+                          {s.travellers.length > 1 && (
+                            <button type="button" className="hol-pax-remove" onClick={() => removeTraveller(i)} aria-label={`Remove traveller ${i + 1}${name ? ` (${name})` : ""}`}>
+                              <svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true"><path d="M5 5l10 10M15 5L5 15" stroke="currentColor" strokeWidth="2" strokeLinecap="round" /></svg>
+                              <span>Remove</span>
+                            </button>
+                          )}
+                        </div>
+                        <div className="hol-pax-fields">
+                          <label className="hol-in hol-in-title"><span>Title</span>
+                            <select value={t.title ?? ""} onChange={(e) => setT({ title: e.target.value })}>
+                              {(t.type === "ADULT" ? ["MR", "MRS", "MS"] : ["", "MSTR", "MISS"]).map((o) => <option key={o} value={o}>{o ? o.charAt(0) + o.slice(1).toLowerCase() : "—"}</option>)}
+                            </select>
+                          </label>
+                          <label className="hol-in"><span>First name</span><input value={t.firstName} required maxLength={80} placeholder="As on passport" autoCapitalize="words" autoComplete={i === 0 ? "given-name" : "off"} onChange={(e) => setT({ firstName: e.target.value })} /></label>
+                          <label className="hol-in hol-in-last"><span>Last name</span><input value={t.lastName} required maxLength={80} placeholder="As on passport" autoCapitalize="words" autoComplete={i === 0 ? "family-name" : "off"} onChange={(e) => setT({ lastName: e.target.value })} /></label>
+                        </div>
+                      </fieldset>
+                    );
+                  })}
+                </div>
+                <div className="hol-pax-add" role="group" aria-label="Add a traveller">
+                  <span className="hol-pax-add-label">Add a traveller</span>
+                  <div className="hol-pax-add-btns">
+                    <button type="button" onClick={() => addTraveller("ADULT")}><span aria-hidden="true">+</span> Adult<small>12+ yrs</small></button>
+                    <button type="button" onClick={() => addTraveller("CHILD")}><span aria-hidden="true">+</span> Child<small>2–11 yrs</small></button>
+                    <button type="button" onClick={() => addTraveller("INFANT")}><span aria-hidden="true">+</span> Infant<small>under 2</small></button>
+                  </div>
+                </div>
+                {paxNote && <p className={`hol-pax-note${paxNote.ok ? "" : " is-warn"}`} role="status">{paxNote.text}</p>}
               </section>
-              <section className="hol-panel" aria-labelledby="ct">
-                <h2 id="ct">Lead contact</h2>
-                <div className="hol-form-grid">
-                  <label><span>Full name</span><input value={s.contact.name} autoComplete="name" onChange={(e) => update({ contact: { ...s.contact, name: e.target.value } })} /></label>
-                  <label><span>Email</span><input type="email" value={s.contact.email} autoComplete="email" onChange={(e) => update({ contact: { ...s.contact, email: e.target.value } })} /></label>
-                  <label><span>Phone / WhatsApp</span><input type="tel" value={s.contact.phone} autoComplete="tel" onChange={(e) => update({ contact: { ...s.contact, phone: e.target.value } })} /></label>
-                  <label><span>Lead traveller&apos;s nationality</span>
+              <section className="hol-panel hol-pax-panel" aria-labelledby="ct">
+                <div className="hol-pax-top">
+                  <div>
+                    <h2 id="ct">Contact details</h2>
+                    <p className="hol-muted">We&apos;ll send your confirmation and trip updates here.</p>
+                  </div>
+                  {!s.contact.name.trim() && s.travellers[0]?.firstName.trim() && (
+                    <button type="button" className="hol-link-btn" onClick={() => update({ contact: { ...s.contact, name: [s.travellers[0].firstName.trim(), s.travellers[0].lastName.trim()].filter(Boolean).join(" ") } })}>Use traveller 1&apos;s name</button>
+                  )}
+                </div>
+                <div className="hol-contact-grid">
+                  <label className="hol-in"><span>Full name</span><input value={s.contact.name} autoComplete="name" placeholder="Lead traveller" onChange={(e) => update({ contact: { ...s.contact, name: e.target.value } })} /></label>
+                  <label className="hol-in"><span>Email</span><input type="email" inputMode="email" value={s.contact.email} autoComplete="email" placeholder="you@example.com" onChange={(e) => update({ contact: { ...s.contact, email: e.target.value } })} /></label>
+                  <label className="hol-in"><span>Phone / WhatsApp</span><input type="tel" inputMode="tel" value={s.contact.phone} autoComplete="tel" placeholder="+971 50 123 4567" onChange={(e) => update({ contact: { ...s.contact, phone: e.target.value } })} /></label>
+                  <label className="hol-in"><span>Nationality <small>(for visa guidance)</small></span>
                     <select value={s.nationality ?? ""} onChange={(e) => update({ nationality: e.target.value })}>
-                      <option value="">Choose (for visa guidance)</option>
+                      <option value="">Select nationality</option>
                       {NATIONALITIES.map(([c, n]) => <option key={c} value={c}>{n}</option>)}
                     </select>
                   </label>
-                  <label className="hol-span-2"><span>Special requests (optional)</span><textarea rows={3} maxLength={1000} value={s.specialRequests} onChange={(e) => update({ specialRequests: e.target.value })} placeholder="Dietary needs, celebrations, room preferences…" /></label>
+                  <label className="hol-in hol-in-wide"><span>Special requests <small>(optional)</small></span><textarea rows={3} maxLength={1000} value={s.specialRequests} onChange={(e) => update({ specialRequests: e.target.value })} placeholder="Dietary needs, celebrations, room preferences…" /></label>
                 </div>
               </section>
             </>
