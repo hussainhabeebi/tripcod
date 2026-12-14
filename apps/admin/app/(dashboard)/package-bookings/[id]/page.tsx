@@ -92,6 +92,12 @@ export default function PackageBookingPage() {
         {active && b.nextPayment && <button style={{ ...ui.btn, background: "#FFB005", color: "#1e293b" }} disabled={busy}
           onClick={() => run(async () => { const r = await pkgApi<{ paymentUrl: string; amount: number; kind: string }>(`/api/admin/package-bookings/${pathId}/payment-link`, { method: "POST" }); setLink(r.paymentUrl); copy(r.paymentUrl); return r; },
             (r) => `Payment link for ${fmtMoney(r.amount, b.currency)} (${String(r.kind).toLowerCase()}) copied to clipboard`)}>Send payment link</button>}
+        {d.payments.some((p) => p.gateway === "NOMOD" && p.status === "PENDING") && <button style={ui.ghost} disabled={busy}
+          onClick={() => run(() => pkgApi<{ results: { outcome: string; error?: string }[] }>(`/api/admin/package-bookings/${pathId}/check-payment`, { method: "POST" }), (r) => {
+            const paid = r.results.filter((x: { outcome: string }) => x.outcome === "PAID").length;
+            const err = r.results.find((x: { outcome: string; error?: string }) => x.outcome === "ERROR")?.error;
+            return paid ? `Nomod confirms the payment — booking updated` : err ? `Couldn't check with Nomod: ${err}` : "Nomod shows no completed payment on this booking's links yet";
+          })}>↻ Check payment with Nomod</button>}
         <button style={ui.ghost} onClick={() => { copy(d.bookingUrl); setOk("Customer booking page link copied"); }}>Copy customer link</button>
         {(["voucher", "invoice", "itinerary"] as const).map((kind) => (
           <button key={kind} style={ui.ghost} disabled={kind === "voucher" && !["CONFIRMED", "COMPLETED"].includes(b.status)}
