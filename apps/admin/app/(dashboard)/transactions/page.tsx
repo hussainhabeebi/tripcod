@@ -176,6 +176,9 @@ export default function TransactionsPage() {
               {selected.payment.gateway === "PHONEPE" && selected.payment.status === "PENDING" && (
                 <button type="button" style={ui.ghost} disabled={busy} onClick={() => void act(`/api/admin/finance/payments/${selected.payment.id}/reconcile`)}>Re-check with PhonePe</button>
               )}
+              {selected.payment.gateway === "NOMOD" && ["PENDING", "FAILED"].includes(selected.payment.status) && (
+                <button type="button" style={ui.ghost} disabled={busy} onClick={() => void act(`/api/admin/finance/payments/${selected.payment.id}/reconcile`)}>Re-check with Nomod</button>
+              )}
               {["NOMOD", "PHONEPE"].includes(selected.payment.gateway) && ["SUCCESS", "PARTIAL_REFUND"].includes(selected.payment.status) && (
                 <button type="button" style={{ ...ui.btn, background: "#b91c1c" }} disabled={busy} onClick={() => refund(selected.payment)}>Refund…</button>
               )}

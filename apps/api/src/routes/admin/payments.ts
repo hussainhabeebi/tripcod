@@ -6,7 +6,7 @@
 //   GET  /hotel-orders           website hotel orders (D1) with their payment state
 //   GET  /:id                    one payment + its ledger
 //   POST /:id/refund             refund (full or partial) through the original gateway
-//   POST /:id/reconcile          re-check a pending PhonePe order with PhonePe
+//   POST /:id/reconcile          re-check a pending PhonePe order / Nomod link with the gateway
 //   POST /hotel-orders/:id/refresh  re-check a hotel order's payment (PhonePe) and TripJack status
 
 import { Hono } from "hono";
@@ -18,7 +18,7 @@ import { and, desc, eq, ilike, or, sql, type SQL } from "drizzle-orm";
 import type { Env, Variables } from "../../types.js";
 import { requireRole } from "../../middleware/auth.js";
 import { refundPayment, tenantOf } from "../../lib/payment-core.js";
-import { gatewayAvailability, reconcilePhonePe, tenantPaymentSettings } from "../../lib/checkout-gateways.js";
+import { gatewayAvailability, reconcileNomod, reconcilePhonePe, tenantPaymentSettings } from "../../lib/checkout-gateways.js";
 import { refreshOrder } from "../../lib/hotel-orders.js";
 import { hotelOrderDeps, rowToOrder } from "../../lib/hotel-order-store.js";
 import { missingPhonePeSecrets, phonePeEnvironment } from "../../lib/phonepe.js";
@@ -135,7 +135,8 @@ paymentsAdminRoutes.post("/:id/refund", zValidator("json", z.object({
 paymentsAdminRoutes.post("/:id/reconcile", async (c) => {
   requireRole("SUPER_ADMIN", "TENANT_ADMIN")(c.get("userRole"));
   const p = await loadPayment(c, c.req.param("id"));
-  if (p.gateway !== "PHONEPE") throw new HTTPException(400, { message: "Only PhonePe orders can be re-checked here (Nomod confirms by webhook)" });
+  if (p.gateway === "NOMOD") return c.json({ outcome: await reconcileNomod(c.get("db"), c.env, p, "ADMIN_RECHECK") });
+  if (p.gateway !== "PHONEPE") throw new HTTPException(400, { message: "Only PhonePe and Nomod payments can be re-checked" });
   const outcome = await reconcilePhonePe(c.get("db"), c.env, p, "ADMIN_RECHECK");
   return c.json({ outcome });
 });

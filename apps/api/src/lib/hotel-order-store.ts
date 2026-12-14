@@ -14,6 +14,7 @@ import type { Env } from "../types.js";
 import type { HotelOrder, HotelOrderDeps, HotelOrderStore, OrderGuard } from "./hotel-orders.js";
 import { creditWallet, getOrCreateCustomerWallet } from "./customer-wallet.js";
 import { refundNomodCharge, resolveNomodApiKey } from "./payment-gateway.js";
+import { fetchLinkCharges, nomodCheckThrottled, paidChargeFor } from "./nomod-charges.js";
 import {
   createPhonePePayment, merchantOrderEnvironment, newMerchantOrderId, phonePeOrderStatus, refundPhonePe, resolvePhonePeConfig, toPaise,
 } from "./phonepe.js";
@@ -191,6 +192,7 @@ export async function hotelOrderDeps(env: Env, db: Db, tenantId: string, opts: {
     enqueue: async (id) => { await env.BOOKING_QUEUE.send({ type: "HOTEL_PAYMENT_CAPTURED", hotelBookingId: id, tenantId } satisfies HotelQueueMsg); },
     walletDebited: (ref) => walletTxExists(db, ref),
     phonepeStatus: (merchantOrderId) => hotelPhonePeStatus(env, merchantOrderId),
+    nomodPaid: (linkId, amount, currency) => hotelNomodPaid(env, tenantId, linkId, amount, currency),
     ledger:  (order, event, fields) => hotelLedger(db, order, event, fields),
     pollMs:  opts.pollMs,
   };
@@ -206,6 +208,34 @@ export async function hotelLedger(db: Db, order: HotelOrder, event: string, f: {
     event, status: f.status ?? null, amount: f.amount ?? null, currency: order.currency, gatewayRef: f.gatewayRef ?? order.paymentOrderId,
     message: f.message ?? `TripJack ${order.supplierBookingId}`,
   });
+}
+
+// ── Card payment (Nomod): status check for when the webhook never arrives ──
+
+async function hotelNomodPaid(env: Env, tenantId: string, linkId: string, amount: number, currency: string) {
+  if (await nomodCheckThrottled(env.SESSIONS_KV, `nomod_check:${linkId}`)) return null;
+  const apiKey = await resolveNomodApiKey(env, tenantId);
+  if (!apiKey) return null;
+  const charge = paidChargeFor({ amount, currency }, await fetchLinkCharges(apiKey, linkId));
+  if (charge) console.info(`[hotel-order] Nomod charge ${charge.id} paid link ${linkId} without webhook`);
+  return charge ? { chargeId: charge.id ?? null } : null;
+}
+
+// Cron: hotel orders waiting on a Nomod payment, claimed in the last `hours`.
+export async function sweepHotelNomodPayments(env: Env, db: Db, hours = 6) {
+  const since = new Date(Date.now() - hours * 3600_000).toISOString();
+  const { results } = await env.HOTEL_DB.prepare(`SELECT * FROM hotel_bookings WHERE payment_status = 'PENDING' AND payment_gateway = 'NOMOD'
+      AND payment_order_id IS NOT NULL AND updated_at >= ? ORDER BY updated_at DESC LIMIT 100`).bind(since).all<Record<string, unknown>>();
+  const { reconcileNomodPayment } = await import("./hotel-orders.js");
+  let paid = 0, errors = 0;
+  for (const order of results.map(rowToOrder)) {
+    try {
+      const deps = await hotelOrderDeps(env, db, order.tenantId);
+      const after = await reconcileNomodPayment(deps, order);
+      if (after.paymentStatus === "PAID") paid += 1;
+    } catch (err) { errors += 1; console.error("[hotel-order] Nomod check failed", order.id, err instanceof Error ? err.message : err); }
+  }
+  return { checked: results.length, paid, errors };
 }
 
 // ── UPI payment (PhonePe PG v2, INR only) ────────────────────────────────────

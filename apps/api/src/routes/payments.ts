@@ -12,7 +12,7 @@ import { eq, and } from "drizzle-orm";
 import type { Env, Variables } from "../types.js";
 import { issueTripToken } from "./trips.js";
 import { RAZORPAY_ENABLED } from "../lib/payment-gateway.js";
-import { createGatewayCheckout, gatewayAvailability, latestPayment, pendingPhonePe, reconcilePhonePe, webUrl } from "../lib/checkout-gateways.js";
+import { createGatewayCheckout, gatewayAvailability, latestPayment, pendingNomod, pendingPhonePe, reconcileNomod, reconcilePhonePe, webUrl } from "../lib/checkout-gateways.js";
 import { convertAmount, getAedRate } from "../lib/fx.js";
 
 export const paymentRoutes = new Hono<{ Bindings: Env; Variables: Variables }>();
@@ -279,6 +279,10 @@ paymentRoutes.get("/:bookingId", async (c) => {
   // Back from PhonePe: confirm with PhonePe's status API (the webhook may lag).
   for (const pending of await pendingPhonePe(db, { kind: "FLIGHT", bookingId })) {
     await reconcilePhonePe(db, c.env, pending, "RETURN_PAGE", { throttle: true }).catch((err) => console.error("[phonepe] status check failed", err));
+  }
+  // Same for Nomod: confirm with Nomod's charges API in case its webhook never comes.
+  for (const pending of await pendingNomod(db, { kind: "FLIGHT", bookingId })) {
+    await reconcileNomod(db, c.env, pending, "RETURN_PAGE", { throttle: true }).catch((err) => console.error("[nomod] status check failed", err));
   }
   const row = await latestPayment(db, { kind: "FLIGHT", bookingId });
   const payment = row ? {

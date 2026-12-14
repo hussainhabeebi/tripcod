@@ -17,31 +17,11 @@ import { packageBookings, packagePayments } from "@tripcod/db/schema";
 import type { Env } from "../types.js";
 import { resolveNomodApiKey } from "./payment-gateway.js";
 import { applyPackagePayment } from "./packages.js";
+import { fetchLinkCharges, nomodCheckThrottled, paidChargeFor } from "./nomod-charges.js";
 
 type PaymentRow = typeof packagePayments.$inferSelect;
 
-export interface NomodCharge { id?: string; status?: string; total?: string | number; currency?: string }
-
-const PAID = new Set(["paid", "refunded", "partially_refunded"]);
-
-// Picks the Nomod charge that pays this row, if any.
-export function paidChargeFor(pay: Pick<PaymentRow, "amount" | "currency">, charges: NomodCharge[]): NomodCharge | null {
-  const want = Number(pay.amount);
-  return charges.find((ch) =>
-    PAID.has(String(ch.status ?? "").toLowerCase())
-    && String(ch.currency ?? pay.currency).toUpperCase() === String(pay.currency).toUpperCase()
-    && Number(ch.total) + 0.01 >= want,
-  ) ?? null;
-}
-
-export async function fetchLinkCharges(apiKey: string, linkId: string): Promise<NomodCharge[]> {
-  const url = `https://api.nomod.com/v1/charges?link_id=${encodeURIComponent(linkId)}&page_size=20`;
-  const res = await fetch(url, { headers: { "X-API-KEY": apiKey, Accept: "application/json" }, signal: AbortSignal.timeout(10_000) });
-  const raw = await res.text();
-  if (!res.ok) throw new Error(`Nomod ${res.status}: ${raw.slice(0, 200)}`);
-  const body = JSON.parse(raw) as { results?: NomodCharge[] };
-  return Array.isArray(body.results) ? body.results : [];
-}
+export { paidChargeFor, fetchLinkCharges, type NomodCharge } from "./nomod-charges.js";
 
 export type CheckResult = { paymentId: string; outcome: "PAID" | "NOT_PAID" | "ERROR"; chargeId?: string; error?: string };
 
@@ -76,15 +56,7 @@ function pendingNomod(bookingIds: string[], since?: Date) {
 
 // One booking (booking page, admin). Throttled per booking unless forced.
 export async function checkBookingNomodPayments(env: Env, db: Db, b: Pick<typeof packageBookings.$inferSelect, "id" | "tenantId">, opts: { force?: boolean } = {}) {
-  if (!opts.force) {
-    const key = `pkg_nomod_check:${b.id}`;
-    try {
-      // At most one check every 8 s per booking (the return page polls every 3 s).
-      const last = Number(await env.SESSIONS_KV.get(key));
-      if (last && Date.now() - last < 8_000) return [];
-      await env.SESSIONS_KV.put(key, String(Date.now()), { expirationTtl: 60 });   // 60 s is the KV minimum
-    } catch {}
-  }
+  if (!opts.force && await nomodCheckThrottled(env.SESSIONS_KV, `pkg_nomod_check:${b.id}`)) return [];
   const rows = await db.select().from(packagePayments).where(pendingNomod([b.id])).orderBy(desc(packagePayments.createdAt)).limit(10);
   return rows.length ? checkPayments(env, db, b.tenantId, rows) : [];
 }
