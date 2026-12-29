@@ -44,7 +44,7 @@ export const nomodWebhook: Handler<{ Bindings: Env; Variables: Variables }> = as
   const candidates = collectIds(event);
   const [payment] = candidates.length
     ? await db
-        .select({ id: payments.id, bookingId: payments.bookingId, status: payments.status, gatewayOrderId: payments.gatewayOrderId, amount: payments.amount })
+        .select({ id: payments.id, bookingId: payments.bookingId, status: payments.status, gatewayOrderId: payments.gatewayOrderId, amount: payments.amount, gatewayResponse: payments.gatewayResponse })
         .from(payments)
         .where(and(eq(payments.gateway, "NOMOD"), inArray(payments.gatewayOrderId, candidates)))
         .limit(1)
@@ -77,8 +77,10 @@ export const nomodWebhook: Handler<{ Bindings: Env; Variables: Variables }> = as
     await db.update(payments)
       .set({ status: "SUCCESS", gatewayPaymentId: chargeId ?? payment.gatewayOrderId, updatedAt: new Date() })
       .where(eq(payments.id, payment.id));
+    // Card charges paid on this link (booking currency); kept apart from totalAmount.
+    const cardCharge = Number((payment.gatewayResponse as { cardCharge?: { amount?: number } } | null)?.cardCharge?.amount ?? 0);
     await db.update(bookings)
-      .set({ status: "PAYMENT_PENDING", updatedAt: new Date() })
+      .set({ status: "PAYMENT_PENDING", convenienceFee: (cardCharge > 0 ? cardCharge : 0).toFixed(2), updatedAt: new Date() })
       .where(eq(bookings.id, payment.bookingId));
 
     await c.env.BOOKING_QUEUE.send({

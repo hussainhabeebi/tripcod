@@ -755,7 +755,7 @@ async function bookPaidBooking(
       }
       eticketHtml = renderItineraryHtml({
         bookingId: booking.id, pnr: finalPnr || null, status: finalStatus, bookedAt: booking.createdAt,
-        origin: booking.origin, destination: booking.destination, totalAmount: Number(booking.totalAmount), currency: booking.currency,
+        origin: booking.origin, destination: booking.destination, totalAmount: Number(booking.totalAmount) + Number(booking.convenienceFee ?? 0), currency: booking.currency,
         contactEmail: booking.contactEmail, contactPhone: booking.contactPhone, itinerary, docType: "eticket",
       });
     } else {
@@ -786,7 +786,7 @@ async function bookPaidBooking(
           type:         p.passengerType,
           ticketNumber: finalTickets[i],
         })),
-        totalAmount:  Number(booking.totalAmount),
+        totalAmount:  Number(booking.totalAmount) + Number(booking.convenienceFee ?? 0),
         currency:     booking.currency,
         brandName:    tenantRow?.name ?? "Tripcod Travel Solutions",
         brandLogo:    tenantRow?.logoUrl ?? undefined,
@@ -940,7 +940,7 @@ async function handleNotifyBookingConfirmation(
         destination:  fd.destination as string,
         departureTime: fd.departureTime as string,
         passengerNames,
-        totalAmount:  Number(booking.totalAmount),
+        totalAmount:  Number(booking.totalAmount) + Number(booking.convenienceFee ?? 0),
         currency:     booking.currency,
       });
 

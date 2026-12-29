@@ -3,6 +3,7 @@
 import { FormEvent, useCallback, useEffect, useState } from "react";
 import { api, fmtDate, money, openFile, STATUS_STYLE } from "../../../lib/api";
 import { useMe } from "../Shell";
+import { cardCharge, type CardChargeRate } from "../../../lib/card-charges";
 
 interface Statement {
   currency: string; from: string; to: string; openingBalance: number; closingBalance: number; totalCredits: number; totalDebits: number;
@@ -29,18 +30,23 @@ export default function WalletPage() {
   const [banks, setBanks] = useState<Bank[]>([]);
   const [bankId, setBankId] = useState("");
   const [online, setOnline] = useState(true);
+  // Card charges on online top-ups (null = none): the wallet gets the amount entered.
+  const [cardRate, setCardRate] = useState<(CardChargeRate & { aedRate: number | null }) | null>(null);
   const [tab, setTab] = useState<"bank" | "card">("bank");
   const [copied, setCopied] = useState("");
   const [fileKey, setFileKey] = useState(0);   // remounts the file input so it clears after a submit
   const cur = me?.agent.currency ?? "INR";
+  const topupAmount = Number(topup) || 0;
+  const topupCharges = cardRate && topupAmount > 0 ? cardCharge(topupAmount, cur, cardRate, cardRate.aedRate) : 0;
+  const topupTotal = Math.round((topupAmount + topupCharges) * 100) / 100;
   const canMoney = me ? ["AGENT_ADMIN", "AGENT_ACCOUNTANT"].includes(me.user.role) : false;
 
   const load = useCallback(() => {
     if (!canMoney) return;
     api<Statement>(`/api/agent/statement?from=${range.from}&to=${range.to}`).then(setSt).catch((e) => setError(e.message));
     api<{ requests: Req[] }>("/api/agent/requests?type=DEPOSIT").then((d) => setDeposits(d.requests)).catch(() => {});
-    api<{ accounts: Bank[]; onlineTopup: boolean }>("/api/agent/wallet/bank-accounts").then((d) => {
-      setBanks(d.accounts); setOnline(d.onlineTopup);
+    api<{ accounts: Bank[]; onlineTopup: boolean; cardCharges?: (CardChargeRate & { aedRate: number | null }) | null }>("/api/agent/wallet/bank-accounts").then((d) => {
+      setBanks(d.accounts); setOnline(d.onlineTopup); setCardRate(d.cardCharges ?? null);
       setBankId((id) => id || d.accounts[0]?.id || "");
       if (!d.accounts.length && d.onlineTopup) setTab("card");
     }).catch(() => {});
@@ -124,7 +130,12 @@ export default function WalletPage() {
               <form className="stack" onSubmit={onlineTopup} style={{ marginTop: 12 }}>
                 <p className="small muted" style={{ margin: 0 }}>Pay by card on Nomod&apos;s secure page. The amount is added to your wallet automatically once the payment completes.</p>
                 <div className="row"><input className="in" style={{ flex: 1 }} type="number" min={100} required placeholder={`Amount (${cur})`} value={topup} onChange={(e) => setTopup(e.target.value)} />
-                  <button className="btn primary" disabled={busy}>Pay {topup ? money(Number(topup), cur) : ""}</button></div>
+                  <button className="btn primary" disabled={busy}>Pay {topup ? money(topupTotal, cur) : ""}</button></div>
+                {topupCharges > 0 && (
+                  <p className="small muted" style={{ margin: 0 }}>
+                    Top-up {money(topupAmount, cur)} + card charges {money(topupCharges, cur)} (non-refundable) = {money(topupTotal, cur)}. Your wallet is credited {money(topupAmount, cur)}. Bank transfers have no card charges.
+                  </p>
+                )}
               </form>
             )}
 

@@ -249,7 +249,7 @@ async function eticketResponse(c: any, booking: typeof bookings.$inferSelect) {
       }
       const html = renderItineraryHtml({
         bookingId: booking.id, pnr: booking.pnr ?? itinerary.pnr ?? null, status: booking.status, bookedAt: booking.createdAt,
-        origin: booking.origin, destination: booking.destination, totalAmount: Number(booking.totalAmount), currency: booking.currency,
+        origin: booking.origin, destination: booking.destination, totalAmount: Number(booking.totalAmount) + Number(booking.convenienceFee ?? 0), currency: booking.currency,
         contactEmail: booking.contactEmail, contactPhone: booking.contactPhone, itinerary, docType: "eticket",
       });
       c.executionCtx.waitUntil(storeETicket(c.env.DOCUMENTS_R2, booking.id, html).catch(() => {}));
@@ -276,7 +276,7 @@ async function itineraryResponse(c: any, trip: NonNullable<Awaited<ReturnType<ty
   }
   const data = {
     bookingId: booking.id, pnr: booking.pnr ?? itinerary.pnr ?? null, status: booking.status, bookedAt: booking.createdAt,
-    origin: booking.origin, destination: booking.destination, totalAmount: Number(booking.totalAmount), currency: booking.currency,
+    origin: booking.origin, destination: booking.destination, totalAmount: Number(booking.totalAmount) + Number(booking.convenienceFee ?? 0), currency: booking.currency,
     contactEmail: booking.contactEmail, contactPhone: booking.contactPhone, itinerary,
   };
   return c.body(renderItineraryHtml(data), 200, {

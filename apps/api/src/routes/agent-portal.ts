@@ -35,6 +35,8 @@ import { emailShell, escapeHtml, money, notifyCustomer } from "../lib/customer-n
 import { scanTicket } from "../lib/ticket-scan.js";
 import { ScanError } from "../lib/document-scan.js";
 import { roundMoney } from "../lib/customer-wallet.js";
+import { cardCharge, cardChargesFor, readCardCharges } from "../lib/card-charges.js";
+import { getAedRate } from "../lib/fx.js";
 
 type Ctx = Context<{ Bindings: Env; Variables: Variables }>;
 
@@ -594,12 +596,19 @@ agentPortalRoutes.post("/wallet/topup", zValidator("json", z.object({ amount: z.
   const apiKey = settings?.nomod?.apiKey || c.env.NOMOD_API_KEY;
   if (!settings?.nomod?.enabled || !apiKey) return c.json({ error: "Online top-up isn't available right now. Use bank transfer and submit the receipt." }, 503);
   const { amount } = c.req.valid("json");
+  // Card charges on top: the agency pays amount + charges, the wallet is credited `amount`.
+  const cc = readCardCharges(settings);
+  const charges = cardChargesFor(cc, "agencies")
+    ? cardCharge(amount, wallet.currency, cc, wallet.currency === "INR" ? await getAedRate(c.env, tenantId, c.executionCtx) : null)
+    : 0;
+  const items = [{ name: `Wallet top-up · ${a.businessName}`.slice(0, 80), amount: amount.toFixed(2), quantity: 1 }];
+  if (charges) items.push({ name: "Card charges (non-refundable)", amount: charges.toFixed(2), quantity: 1 });
   const res = await fetch("https://api.nomod.com/v1/links", {
     method: "POST",
     headers: { "Content-Type": "application/json", "X-API-KEY": apiKey },
     body: JSON.stringify({
       currency: wallet.currency,
-      items: [{ name: `Wallet top-up · ${a.businessName}`.slice(0, 80), amount: amount.toFixed(2), quantity: 1 }],
+      items,
       title: "Tripcod agent wallet top-up", note: `Agency ${a.id}`,
       shipping_address_required: false, allow_tip: false, allow_tabby: false, allow_tamara: false, allow_service_fee: false, payment_expiry_limit: 1,
       success_url: `${portalUrl(c.env)}/wallet?topup=success`, failure_url: `${portalUrl(c.env)}/wallet?topup=failed`,
@@ -610,8 +619,8 @@ agentPortalRoutes.post("/wallet/topup", zValidator("json", z.object({ amount: z.
   let link: { id?: string; url?: string; error?: { message?: string } } = {};
   try { link = raw ? JSON.parse(raw) : {}; } catch {}
   if (!res?.ok || !link.id || !link.url) return c.json({ error: `The payment page couldn't open${link.error?.message ? ` (${link.error.message})` : ""}. Try again or use bank transfer.` }, 502);
-  await c.env.SESSIONS_KV.put(`agent_topup:${link.id}`, JSON.stringify({ tenantId, agentId: a.id, walletId: wallet.id, amount, currency: wallet.currency, userId: c.get("userId") ?? null }), { expirationTtl: 7 * 86_400 });
-  return c.json({ paymentUrl: link.url });
+  await c.env.SESSIONS_KV.put(`agent_topup:${link.id}`, JSON.stringify({ tenantId, agentId: a.id, walletId: wallet.id, amount, cardCharges: charges, currency: wallet.currency, userId: c.get("userId") ?? null }), { expirationTtl: 7 * 86_400 });
+  return c.json({ paymentUrl: link.url, amount, cardCharges: charges, total: roundMoney(amount + charges), currency: wallet.currency });
 });
 
 // Pay a held / pending agency booking from the agency wallet (balance + credit).
@@ -749,9 +758,16 @@ agentPortalRoutes.get("/wallet/bank-accounts", async (c) => {
   const tenantId = c.get("tenantId");
   const wallet = await agentWallet(c.get("db"), tenantId, c.get("agentId")!);
   const settings = await c.env.TENANT_CACHE_KV.get(`admin_settings:${tenantId}:payments`, "json").catch(() => null) as { nomod?: { enabled?: boolean } } | null;
+  const cc = readCardCharges(settings);
+  const withCharges = Boolean(settings?.nomod?.enabled) && cardChargesFor(cc, "agencies");
   return c.json({
     walletCurrency: wallet?.currency ?? null,
     onlineTopup: Boolean(settings?.nomod?.enabled),
+    // Card charges added to online top-ups (null = none); the portal shows them before payment.
+    cardCharges: withCharges ? {
+      ratePct: cc.ratePct, fixedAed: cc.fixedAed, vatPct: cc.vatPct,
+      aedRate: wallet?.currency === "INR" ? await getAedRate(c.env, tenantId, c.executionCtx) : null,
+    } : null,
     accounts: visibleAccounts(await getBankAccounts(c.env, tenantId), wallet?.currency ?? ""),
   });
 });
