@@ -9,6 +9,14 @@ const NAV_ITEMS = [
   { href: "/tenants",      label: "Tenants",       icon: "🏢" },
   { href: "/bookings",     label: "Bookings",      icon: "📋" },
   { href: "/tripsafe",     label: "TripSafe",      icon: "🛡️" },
+  { href: "/packages",     label: "Packages",      icon: "🏝️" },
+  { href: "/package-bookings", label: "Package bookings", icon: "🧳" },
+  { href: "/package-enquiries", label: "Package enquiries", icon: "✉️" },
+  { href: "/package-reports", label: "Package reports", icon: "📈" },
+  { href: "/package-promos", label: "Promo codes", icon: "🎟️" },
+  { href: "/package-affiliates", label: "Affiliates", icon: "🤝" },
+  { href: "/package-waitlist", label: "Package waitlist", icon: "⏳" },
+  { href: "/package-settings", label: "Package settings", icon: "🛠️" },
   { href: "/agents",       label: "Agents",        icon: "👥" },
   { href: "/leadvyne-agencies", label: "Leadvyne agencies", icon: "💬" },
   { href: "/agent-requests", label: "Agent requests", icon: "📨" },
@@ -16,6 +24,7 @@ const NAV_ITEMS = [
   { href: "/agent-program", label: "Agent programme", icon: "🏅" },
   { href: "/suppliers",    label: "Suppliers",     icon: "🔌" },
   { href: "/finance",      label: "Finance",       icon: "💰" },
+  { href: "/transactions", label: "Transactions",  icon: "💳" },
   { href: "/markup",       label: "Markup",        icon: "🏷️" },
   { href: "/customer-wallets", label: "Wallets",   icon: "👛" },
   { href: "/cancellations", label: "Cancellations", icon: "↩️" },
@@ -32,7 +41,9 @@ const SECTION_OF: Record<string, string> = {
   "/bookings": "bookings", "/cancellations": "bookings", "/tripsafe": "bookings",
   "/agents": "agents", "/leadvyne-agencies": "agents",
   "/agent-requests": "agent_requests", "/wallet-recharges": "wallet_recharges",
-  "/customer-wallets": "customer_wallets", "/support": "support", "/finance": "finance", "/supplier-logs": "logs",
+  "/customer-wallets": "customer_wallets", "/support": "support", "/finance": "finance", "/transactions": "finance", "/supplier-logs": "logs",
+  "/packages": "packages", "/package-bookings": "packages", "/package-enquiries": "packages", "/package-reports": "packages", "/package-reviews": "packages",
+  "/package-promos": "packages", "/package-affiliates": "packages", "/package-waitlist": "packages", "/package-settings": "packages",
 };
 type AdminMe = { user: { name: string | null; email: string | null }; role: string; roleLabel: string; fullAccess: boolean; sections: string[]; canManageUsers: boolean };
 

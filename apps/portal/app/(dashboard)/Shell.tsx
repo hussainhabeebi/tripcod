@@ -8,6 +8,7 @@ const NAV: { group: string; items: { href: string; label: string; icon: string; 
   { group: "Book", items: [
     { href: "/dashboard", label: "Home", icon: "🏠" },
     { href: "/search", label: "Flights", icon: "✈️" },
+    { href: "/packages", label: "Holiday packages", icon: "🏝️" },
     { href: "/bookings", label: "Bookings", icon: "📋" },
     { href: "/requests", label: "Services & requests", icon: "🧳" },
     { href: "/import", label: "Offline booking", icon: "📥" },

@@ -7,6 +7,7 @@ const SCOPES = [
   { id: "booking",  label: "Booking",  desc: "Create / hold bookings" },
   { id: "eticket",  label: "E-ticket", desc: "Fetch and send e-tickets" },
   { id: "webhook",  label: "Webhook",  desc: "Receive inbound webhook events" },
+  { id: "packages", label: "Packages", desc: "Packages API — search, book and pay for tour packages" },
 ] as const;
 type Scope = typeof SCOPES[number]["id"];
 

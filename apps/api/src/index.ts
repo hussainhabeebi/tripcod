@@ -7,6 +7,7 @@ import { resolveTenant } from "./middleware/tenant.js";
 import { authMiddleware } from "./middleware/auth.js";
 import { rateLimitMiddleware } from "./middleware/ratelimit.js";
 import { searchRoutes }        from "./routes/search.js";
+import { airportRoutes }       from "./routes/airports.js";
 import { hotelRoutes }         from "./routes/hotel.js";
 import { insuranceRoutes }     from "./routes/insurance.js";
 import { aiRoutes }            from "./routes/ai.js";
@@ -24,6 +25,11 @@ import { adminRoutes }         from "./routes/admin/index.js";
 import { webhookRoutes }       from "./routes/webhooks/index.js";
 import { TenantRateLimiter }   from "./lib/rate-limiter.js";
 import { handleBookingQueue, handleNotifyQueue } from "./queue-consumer.js";
+import { sweepExpiredHolds, sweepHotelNomodPayments } from "./lib/hotel-order-store.js";
+import { sweepFlightNomodPayments } from "./lib/checkout-gateways.js";
+
+// Must match the hold-expiry entry in wrangler.toml [triggers].
+const HOLD_EXPIRY_CRON = "*/15 * * * *";
 import { paymentRoutes }       from "./routes/payments.js";
 import { eticketRoutes }       from "./routes/eticket.js";
 import { refreshAutoRates } from "./lib/fx.js";
@@ -32,6 +38,15 @@ import { sessionRoutes }       from "./routes/session.js";
 import { checkoutRoutes }      from "./routes/checkout.js";
 import { whatsappRoutes }      from "./routes/whatsapp.js";
 import { partnerRoutes }       from "./routes/partner.js";
+import { partnerPackageRoutes } from "./routes/partner-packages.js";
+import { packagePublicRoutes } from "./routes/packages.js";
+import { agentPackageRoutes }  from "./routes/agent-packages.js";
+import { customerPackageRoutes } from "./routes/customer-packages.js";
+import { packageAiPublicRoutes, packageAiPartnerRoutes } from "./routes/package-ai.js";
+import { packageOpsPublicRoutes } from "./routes/package-ops.js";
+import { sweepPackages }       from "./lib/packages.js";
+import { sweepPackageNomodPayments } from "./lib/package-nomod.js";
+import { createDb }            from "@tripcod/db";
 import { profileRoutes }       from "./routes/profile.js";
 import { customerWalletRoutes } from "./routes/customer-wallet.js";
 import { customerTripRoutes, guestTripRoutes } from "./routes/trips.js";
@@ -41,9 +56,18 @@ export { TenantRateLimiter };
 
 const app = new Hono<{ Bindings: Env; Variables: Variables }>();
 app.use("*", logger());
-app.use("*", secureHeaders());
-app.use("*", cors({origin:(origin)=>origin,credentials:true,allowMethods:["GET","POST","PUT","PATCH","DELETE","OPTIONS"],allowHeaders:["Content-Type","Authorization","X-Tenant-ID","X-API-Key","x-tenant-slug","X-Session-ID","X-Channel","X-TRIPCOD-INTEGRATION-KEY","X-Checkout-Token","X-Trip-Token","X-FP-Agent"],exposeHeaders:["Content-Disposition"]}));
+// Public images (package photos, agency logos) are shown on tripcod.com, admin and
+// portal sites, so they must allow cross-origin embedding; every other response
+// keeps Hono's strict default (Cross-Origin-Resource-Policy: same-origin).
+const strictHeaders = secureHeaders();
+const publicAssetHeaders = secureHeaders({ crossOriginResourcePolicy: "cross-origin" });
+const PUBLIC_ASSET_PATHS = ["/api/packages/media/", "/api/agent-public/logo/"];
+app.use("*", (c, next) => (PUBLIC_ASSET_PATHS.some((p) => c.req.path.startsWith(p)) ? publicAssetHeaders : strictHeaders)(c, next));
+app.use("*", cors({origin:(origin)=>origin,credentials:true,allowMethods:["GET","POST","PUT","PATCH","DELETE","OPTIONS"],allowHeaders:["Content-Type","Authorization","X-Tenant-ID","X-API-Key","x-tenant-slug","X-Session-ID","X-Channel","X-TRIPCOD-INTEGRATION-KEY","X-Checkout-Token","X-Trip-Token","X-FP-Agent","X-Hotel-Order-Key"],exposeHeaders:["Content-Disposition"]}));
 app.get("/health",(c)=>c.json({status:"ok",env:c.env.ENVIRONMENT,worker:"tripcod-api",timestamp:new Date().toISOString()}));
+// Airport lookup reads only D1 (primary) or the bundled list — registered before
+// tenant resolution so it never needs the Neon (secondary) database.
+app.route("/api/airports",       airportRoutes);
 app.use("*", resolveTenant);
 app.use("/api/*", rateLimitMiddleware);
 
@@ -60,7 +84,12 @@ app.route("/api/agent-public",   agentPublicRoutes);
 app.route("/api/duffel-sandbox", duffelSandboxRoutes);
 app.route("/api/book",           bookDirectRoutes);
 app.route("/api/integrations",   integrationRoutes);
+app.route("/api/partner/v1/packages-ai", packageAiPartnerRoutes); // Packages API: AI search / planner
+app.route("/api/partner/v1/packages", partnerPackageRoutes);   // Packages API (scope "packages")
 app.route("/api/partner/v1",    partnerRoutes);
+app.route("/api/packages/ai",    packageAiPublicRoutes);    // Cloudflare AI: search, chat, planner, recommendations
+app.route("/api/packages/ops",   packageOpsPublicRoutes);   // documents, waitlist, privacy, visa, events
+app.route("/api/packages",       packagePublicRoutes);
 // Guest "find my booking" — authorised by a short-lived signed trip token.
 app.route("/api/trips",          guestTripRoutes);
 app.post("/api/trips/support",   createGuestSupportRequest);
@@ -97,7 +126,8 @@ app.route("/api/bookings", bookingRoutes);
 app.route("/api/payments", paymentRoutes);
 app.route("/api/eticket",  eticketRoutes);
 app.route("/api/agents",   agentRoutes);
-app.route("/api/agent/trips", customerTripRoutes);   // agency portal: same trip routes, agency-scoped
+app.route("/api/agent/trips", customerTripRoutes);
+app.route("/api/agent/packages", agentPackageRoutes); // agency portal: tour packages at net price   // agency portal: same trip routes, agency-scoped
 app.route("/api/agent",    agentPortalRoutes);
 app.route("/api/wallet",   walletRoutes);
 app.route("/api/whatsapp", whatsappRoutes);
@@ -106,6 +136,7 @@ app.route("/api/profile/wallet", customerWalletRoutes);
 app.route("/api/profile/trips",   customerTripRoutes);
 app.route("/api/profile/account", customerAccountRoutes);
 app.route("/api/profile/support", customerSupportRoutes);
+app.route("/api/profile/package-bookings", customerPackageRoutes);
 app.route("/api/profile",  profileRoutes);
 
 app.notFound((c) => c.json({ error: "Not found" }, 404));
@@ -135,10 +166,24 @@ export default {
       await handleNotifyQueue(batch as MessageBatch<never>, env);
     }
   },
-  // Cron (wrangler.toml [triggers]): re-check routes with fare alerts.
-  async scheduled(_event: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
+  // Crons (wrangler.toml [triggers]). Every run: queue TripJack status checks for
+  // hotel holds past their deadline. Every 4 hours: fare alerts and exchange rates.
+  async scheduled(event: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
+    ctx.waitUntil(sweepExpiredHolds(env).then((r) => console.info("[hotel-hold-expiry] sweep", r)).catch((err) => console.error("[hotel-hold-expiry] sweep", err)));
+    // Nomod payments the webhook didn't confirm: ask Nomod (recent links every 15 min, 7 days every 4 h).
+    // Flights and hotels the same way.
+    const nomodHours = event.cron === HOLD_EXPIRY_CRON ? 6 : 168;
+    ctx.waitUntil(sweepPackageNomodPayments(env, createDb(env.DATABASE_URL), nomodHours)
+      .then((r) => console.info("[packages] Nomod payment check", r)).catch((err) => console.error("[packages] Nomod payment check", err)));
+    ctx.waitUntil(sweepFlightNomodPayments(createDb(env.DATABASE_URL), env, nomodHours)
+      .then((r) => console.info("[flights] Nomod payment check", r)).catch((err) => console.error("[flights] Nomod payment check", err)));
+    ctx.waitUntil(sweepHotelNomodPayments(env, createDb(env.DATABASE_URL), nomodHours)
+      .then((r) => console.info("[hotels] Nomod payment check", r)).catch((err) => console.error("[hotels] Nomod payment check", err)));
+    if (event.cron === HOLD_EXPIRY_CRON) return;
     ctx.waitUntil(sweepFareAlerts(env).then((r) => console.info("[fare-alert-sweep]", r)).catch((err) => console.error("[fare-alert-sweep]", err)));
     // Automatic exchange rates (INR ↔ GCC currencies, USD) for prices and AED payments.
+    // Tour packages: release lapsed seat holds, send balance reminders, close finished trips.
+    ctx.waitUntil(sweepPackages(env, createDb(env.DATABASE_URL)).then((r) => console.info("[packages] sweep", r)).catch((err) => console.error("[packages] sweep", err)));
     ctx.waitUntil(refreshAutoRates(env).then((r) => console.info("[fx] auto rates", r.ok ? r.rates.source : r.error)).catch((err) => console.error("[fx]", err)));
   },
 };

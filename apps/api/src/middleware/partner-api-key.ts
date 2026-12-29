@@ -3,7 +3,7 @@ import { and, eq } from "drizzle-orm";
 import { tenantApiKeys } from "@tripcod/db/schema";
 import type { Env, Variables } from "../types.js";
 
-export type PartnerApiScope = "search" | "booking" | "eticket" | "webhook";
+export type PartnerApiScope = "search" | "booking" | "eticket" | "webhook" | "packages";
 
 async function hashApiKey(rawKey: string): Promise<string> {
   const digest = await crypto.subtle.digest(

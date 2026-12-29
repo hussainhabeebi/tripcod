@@ -31,7 +31,7 @@ async function hashKey(rawKey: string): Promise<string> {
   return Array.from(new Uint8Array(buf)).map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-const VALID_SCOPES = ["search", "booking", "eticket", "webhook"] as const;
+const VALID_SCOPES = ["search", "booking", "eticket", "webhook", "packages"] as const;
 type Scope = typeof VALID_SCOPES[number];
 
 // ── List ──────────────────────────────────────────────────────────────────────
