@@ -15,6 +15,7 @@ export default function Receipt({ mode, id }: { mode: "customer" | "guest"; id?:
   if (!trip) return <main className="page-container" style={{ padding: 24 }}>Loading…</main>;
 
   const fare = trip.totalAmount - trip.serviceFee;
+  const cardCharges = Number(trip.cardCharges ?? 0);
   const refunds = trip.cancellations.filter((c: any) => c.refundStatus === "DONE" && c.refundedAt);
   const seg = trip.itinerary?.segments?.[0];
   return (
@@ -43,7 +44,8 @@ export default function Receipt({ mode, id }: { mode: "customer" | "guest"; id?:
           <tbody>
             <tr><td style={td}>Air fare (incl. airline taxes)</td><td style={tdR}>{inr(fare, trip.currency)}</td></tr>
             {trip.serviceFee > 0 && <tr><td style={td}>Service fee</td><td style={tdR}>{inr(trip.serviceFee, trip.currency)}</td></tr>}
-            <tr><td style={{ ...td, fontWeight: 800 }}>Total paid</td><td style={{ ...tdR, fontWeight: 800 }}>{inr(trip.totalAmount, trip.currency)}</td></tr>
+            {cardCharges > 0 && <tr><td style={td}>Card charges (non-refundable)</td><td style={tdR}>{inr(cardCharges, trip.currency)}</td></tr>}
+            <tr><td style={{ ...td, fontWeight: 800 }}>Total paid</td><td style={{ ...tdR, fontWeight: 800 }}>{inr(trip.totalAmount + cardCharges, trip.currency)}</td></tr>
             {refunds.map((r: any) => (
               <tr key={r.id}><td style={td}>Refund ({r.refundMethod === "WALLET" ? "to Tripcod wallet" : r.refundMethod === "NOMOD" ? "to card via Nomod" : r.refundMethod === "PHONEPE" ? "via PhonePe" : "to original payment method"}) {new Date(r.refundedAt).toLocaleDateString("en-IN")}</td><td style={tdR}>−{inr(r.refundAmount ?? 0, trip.currency)}</td></tr>
             ))}

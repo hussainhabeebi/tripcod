@@ -77,8 +77,15 @@ function PaymentSettings() {
     defaultGateway: "NOMOD" as "RAZORPAY" | "NOMOD",
     razorpay: { enabled: false, keyId: "", keySecret: "", webhookSecret: "" },
     nomod:    { enabled: false, apiKey: "", apiSecret: "", webhookSecret: "", environment: "production" as "sandbox" | "production", allowTabby: true, allowTamara: true, configured: false, aedRate: null as number | null },
+    // Nomod's processing fee passed on to the payer (international card rate by default).
+    cardCharges: { enabled: false, customers: true, agencies: true, ratePct: 2.87, fixedAed: 1, vatPct: 5 },
     phonepe:  { enabled: false, environment: "UAT" as "UAT" | "PRODUCTION", configured: false, missingSecrets: [] as string[] },
   });
+  const cc = s.cardCharges;
+  const setCc = (patch: Partial<typeof s.cardCharges>) => setS((p) => ({ ...p, cardCharges: { ...p.cardCharges, ...patch } }));
+  // Example on AED 1,000, same formula as the API (lib/card-charges.ts).
+  const ccRate = (cc.ratePct / 100) * (1 + cc.vatPct / 100);
+  const ccExample = ccRate < 1 ? Math.ceil(((1000 + cc.fixedAed * (1 + cc.vatPct / 100)) / (1 - ccRate) - 1000) * 100) / 100 : 0;
 
   useEffect(() => {
     fetch(`${API}/api/admin/settings/payments`, { headers: apiHeaders() })
@@ -157,9 +164,10 @@ function PaymentSettings() {
               <div>
                 <Label>Payment methods</Label>
                 <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-                  <label style={checkStyle}><input type="checkbox" checked={s.nomod.allowTabby} onChange={(e) => setS((p) => ({ ...p, nomod: { ...p.nomod, allowTabby: e.target.checked } }))} /> Tabby</label>
-                  <label style={checkStyle}><input type="checkbox" checked={s.nomod.allowTamara} onChange={(e) => setS((p) => ({ ...p, nomod: { ...p.nomod, allowTamara: e.target.checked } }))} /> Tamara</label>
+                  <label style={checkStyle}><input type="checkbox" disabled={cc.enabled} checked={s.nomod.allowTabby && !cc.enabled} onChange={(e) => setS((p) => ({ ...p, nomod: { ...p.nomod, allowTabby: e.target.checked } }))} /> Tabby</label>
+                  <label style={checkStyle}><input type="checkbox" disabled={cc.enabled} checked={s.nomod.allowTamara && !cc.enabled} onChange={(e) => setS((p) => ({ ...p, nomod: { ...p.nomod, allowTamara: e.target.checked } }))} /> Tamara</label>
                 </div>
+                {cc.enabled && <Hint>Off while card charges are on: Tabby and Tamara cost 6.77% + AED 1, more than the card charge covers.</Hint>}
               </div>
               <div style={{ gridColumn: "span 2" }}>
                 <Label>Manual AED rate — fallback (INR per 1 AED)</Label>
@@ -189,6 +197,43 @@ function PaymentSettings() {
               {nomodStatus === "connected" && <span style={{ color: "#4ade80", fontSize: 13 }}>✓ Connected</span>}
               {nomodStatus === "failed" && <span style={{ color: "#f87171", fontSize: 13 }}>✗ Connection failed</span>}
             </div>
+          </>
+        )}
+      </div>
+
+      {/* Card charges */}
+      <div style={{ background: "#0f172a", borderRadius: 10, padding: 16, marginBottom: 16 }}>
+        <Toggle label="Card charges" description="Add Nomod's processing fee to card payments, shown as a separate non-refundable line"
+          checked={cc.enabled} onChange={(v) => setCc({ enabled: v })} color="#7c3aed" />
+        {cc.enabled && (
+          <>
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 12 }}>
+              <label style={checkStyle}><input type="checkbox" checked={cc.customers} onChange={(e) => setCc({ customers: e.target.checked })} /> Customer bookings</label>
+              <label style={checkStyle}><input type="checkbox" checked={cc.agencies} onChange={(e) => setCc({ agencies: e.target.checked })} /> Agency wallet top-ups</label>
+            </div>
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 12 }}>
+              <div>
+                <Label>Nomod fee (%)</Label>
+                <input type="number" min="0" max="20" step="0.01" required value={cc.ratePct}
+                  onChange={(e) => setCc({ ratePct: Number(e.target.value) })} style={inputStyle} />
+              </div>
+              <div>
+                <Label>Fixed fee (AED)</Label>
+                <input type="number" min="0" max="100" step="0.01" required value={cc.fixedAed}
+                  onChange={(e) => setCc({ fixedAed: Number(e.target.value) })} style={inputStyle} />
+              </div>
+              <div>
+                <Label>VAT on fee (%)</Label>
+                <input type="number" min="0" max="30" step="0.01" required value={cc.vatPct}
+                  onChange={(e) => setCc({ vatPct: Number(e.target.value) })} style={inputStyle} />
+              </div>
+            </div>
+            <Hint>
+              Nomod&apos;s international card rate is 2.87% + AED 1.00, and it also applies to INR payments; VAT is 5% of Nomod&apos;s fee.
+              The charge is worked out so we still receive the full amount after Nomod&apos;s deduction.
+              Example: AED 1,000 → card charges AED {ccExample.toFixed(2)}. INR payments convert the fixed fee at the AED rate.
+              Wallet payments carry no card charges.
+            </Hint>
           </>
         )}
       </div>

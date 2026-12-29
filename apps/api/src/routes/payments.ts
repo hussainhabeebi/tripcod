@@ -14,6 +14,7 @@ import { issueTripToken } from "./trips.js";
 import { RAZORPAY_ENABLED } from "../lib/payment-gateway.js";
 import { createGatewayCheckout, gatewayAvailability, latestPayment, pendingNomod, pendingPhonePe, reconcileNomod, reconcilePhonePe, webUrl } from "../lib/checkout-gateways.js";
 import { convertAmount, getAedRate } from "../lib/fx.js";
+import { cardCharge, cardChargesFor, readCardCharges } from "../lib/card-charges.js";
 
 export const paymentRoutes = new Hono<{ Bindings: Env; Variables: Variables }>();
 
@@ -50,6 +51,7 @@ paymentRoutes.get("/config", async (c) => {
     ? "NOMOD"
     : razorpayConfigured ? "RAZORPAY" : nomodConfigured ? "NOMOD" : null;
   const aedRate = await getAedRate(c.env, tenantId, c.executionCtx);
+  const cc = readCardCharges(settings);
   return c.json({
     defaultGateway: preferred ?? (avail.PHONEPE ? "PHONEPE" : null),
     gateways: { RAZORPAY: razorpayConfigured, NOMOD: nomodConfigured, PHONEPE: avail.PHONEPE },
@@ -57,6 +59,8 @@ paymentRoutes.get("/config", async (c) => {
     phonepe: avail.PHONEPE ? { environment: avail.phonepeEnvironment, currencies: ["INR"] } : null,
     // Card payments can be made in INR, or in AED at the admin-set rate (INR per 1 AED).
     currencies: { INR: true, AED: Boolean(nomodConfigured && aedRate) }, aedRate,
+    // Card charges added to Nomod payments (null = none). The checkout shows them before payment.
+    cardCharges: nomodConfigured && cardChargesFor(cc, "customers") ? { ratePct: cc.ratePct, fixedAed: cc.fixedAed, vatPct: cc.vatPct } : null,
   });
 });
 
@@ -101,15 +105,29 @@ paymentRoutes.post("/checkout", zValidator("json", checkoutSchema), async (c) =>
 
   const settings   = await getTenantPaymentSettings(c.env, tenantId);
   const cur        = currency ?? booking.currency;
+  // Card charges (Nomod only): worked out in the booking currency on the booking
+  // total. They are kept out of bookings.totalAmount, which drives the supplier
+  // payment and refunds; the booking's convenienceFee is set once payment succeeds.
+  const cc         = readCardCharges(settings);
+  const withCharge = gateway === "NOMOD" && cardChargesFor(cc, "customers");
+  const fare       = parseFloat(booking.totalAmount);
   // Charge in the customer's chosen currency: convert the booking amount (the
   // booking itself stays in its own currency). Never send one currency's amount
   // labelled as another.
-  const aedRate    = cur === booking.currency ? null : await getAedRate(c.env, tenantId, c.executionCtx);
-  const converted  = convertAmount(parseFloat(booking.totalAmount), booking.currency, cur, aedRate);
-  if (converted === null) {
+  const aedRate    = cur === booking.currency && !(withCharge && booking.currency === "INR")
+    ? null : await getAedRate(c.env, tenantId, c.executionCtx);
+  const chargeBooking = withCharge ? cardCharge(fare, booking.currency, cc, aedRate) : 0;
+  const converted  = convertAmount(fare, booking.currency, cur, aedRate);
+  const chargeConverted = chargeBooking ? convertAmount(chargeBooking, booking.currency, cur, aedRate) : 0;
+  if (converted === null || chargeConverted === null) {
     throw new HTTPException(400, { message: `Payment in ${cur} isn't available for this booking. Please pay in ${booking.currency}.` });
   }
-  const amountFull = converted;
+  const amountFull = Math.round((converted + chargeConverted) * 100) / 100;
+  const cardChargeInfo = chargeBooking ? {
+    amount: chargeBooking, currency: booking.currency,          // stored on the booking
+    charged: chargeConverted, chargedCurrency: cur,             // what the customer paid for it
+    ratePct: cc.ratePct, fixedAed: cc.fixedAed, vatPct: cc.vatPct,
+  } : undefined;
   const fx = cur === booking.currency ? undefined
     : { bookingAmount: Number(booking.totalAmount), bookingCurrency: booking.currency, rate: aedRate, rateUnit: `${booking.currency} per 1 ${cur}` };
 
@@ -169,8 +187,9 @@ paymentRoutes.post("/checkout", zValidator("json", checkoutSchema), async (c) =>
       amount: amountFull, currency: cur as "INR" | "AED" | "USD",
       returnUrl: `${webUrl(c.env)}/checkout/payment-result?bookingId=${encodeURIComponent(bookingId)}&token=${encodeURIComponent(checkoutToken)}&gateway=${gateway}`,
       title: "Tripcod flight booking", fx,
+      ...(cardChargeInfo ? { cardCharge: { ...cardChargeInfo, fareAmount: converted } } : {}),
     });
-    return c.json({ ...result, ...(fx ? { fx } : {}) });
+    return c.json({ ...result, ...(fx ? { fx } : {}), ...(cardChargeInfo ? { cardCharge: cardChargeInfo } : {}) });
   }
 
   throw new HTTPException(400, { message: "Unsupported gateway" });

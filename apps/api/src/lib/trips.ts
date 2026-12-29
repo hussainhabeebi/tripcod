@@ -391,6 +391,7 @@ export function publicTrip(trip: NonNullable<Awaited<ReturnType<typeof loadTrip>
     origin: b.origin, destination: b.destination, departureDate: b.departureDate,
     tripType: b.tripType, cabinClass: b.cabinClass, currency: b.currency,
     totalAmount: Number(b.totalAmount), serviceFee: Number(b.markup ?? 0),
+    cardCharges: Number(b.convenienceFee ?? 0),   // Nomod card charges, non-refundable; not part of totalAmount
     contactEmail: b.contactEmail, contactPhone: b.contactPhone, createdAt: b.createdAt,
     passengers: trip.passengers,
     payments: trip.payments.map(({ gatewayPaymentId: _internal, ...p }) => ({ ...p, amount: Number(p.amount) })),

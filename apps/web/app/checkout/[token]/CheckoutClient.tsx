@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { cardCharge, type CardChargeRate } from "../../lib/card-charges";
 
 declare global {
   interface Window {
@@ -35,16 +36,19 @@ export default function CheckoutClient({
   const [state,    setState]    = useState<PaymentState>("idle");
   const [error,    setError]    = useState<string | null>(null);
   const [pnr,      setPnr]      = useState<string | null>(null);
+  // Card charges on Nomod payments (null = none), shown before payment.
+  const [cardRate, setCardRate] = useState<{ rate: CardChargeRate; aedRate: number | null } | null>(null);
   useEffect(() => {
     fetch(`${API}/api/payments/config`, {
       headers: { "x-tenant-slug": TENANT, "X-Checkout-Token": token },
     })
       .then(async (res) => {
         if (!res.ok) throw new Error("Unable to load payment methods");
-        return res.json() as Promise<{ defaultGateway: Gateway | null; gateways: Record<Gateway, boolean> }>;
+        return res.json() as Promise<{ defaultGateway: Gateway | null; gateways: Record<Gateway, boolean>; aedRate?: number | null; cardCharges?: CardChargeRate | null }>;
       })
       .then((config) => {
         setAvailable(config.gateways);
+        setCardRate(config.cardCharges ? { rate: config.cardCharges, aedRate: config.aedRate ?? null } : null);
         if (config.defaultGateway) setGateway(config.defaultGateway);
       })
       .catch((err: Error) => setError(err.message))
@@ -229,6 +233,9 @@ export default function CheckoutClient({
   }
 
   const isProcessing = state === "creating" || state === "paying" || state === "polling";
+  const fareAmount = parseFloat(totalAmount);
+  const cardFee = cardRate && gateway === "NOMOD" ? cardCharge(fareAmount, currency, cardRate.rate, cardRate.aedRate) : 0;
+  const payTotal = Math.round((fareAmount + cardFee) * 100) / 100;
 
   return (
     <div style={card}>
@@ -257,6 +264,12 @@ export default function CheckoutClient({
         </div>
       )}
 
+      {cardFee > 0 && (
+        <div style={{ fontSize: 13, color: "#64748b", margin: "0 0 8px", display: "grid", gap: 4 }}>
+          <div style={{ display: "flex", justifyContent: "space-between" }}><span>Booking amount</span><span>{currencySymbol}{fareAmount.toLocaleString("en-IN")}</span></div>
+          <div style={{ display: "flex", justifyContent: "space-between" }}><span>Card charges (non-refundable)</span><span>{currencySymbol}{cardFee.toLocaleString("en-IN")}</span></div>
+        </div>
+      )}
       {/* Summary line */}
       <div style={{
         background: "#F8FAFC", borderRadius: 8, padding: "12px 16px",
@@ -265,7 +278,7 @@ export default function CheckoutClient({
       }}>
         <span style={{ fontSize: 14, color: "#64748b" }}>Total payable</span>
         <span style={{ fontSize: 20, fontWeight: 800, color: "#0f172a" }}>
-          {currencySymbol}{parseFloat(totalAmount).toLocaleString("en-IN")}
+          {currencySymbol}{payTotal.toLocaleString("en-IN")}
           <span style={{ fontSize: 12, fontWeight: 400, color: "#626568", marginLeft: 6 }}>{currency}</span>
         </span>
       </div>
@@ -287,7 +300,7 @@ export default function CheckoutClient({
         {state === "creating" ? "Creating order…"
           : state === "paying"   ? "Opening payment…"
           : state === "polling"  ? "Confirming payment…"
-          : `Pay now · ${currencySymbol}${parseFloat(totalAmount).toLocaleString("en-IN")}`}
+          : `Pay now · ${currencySymbol}${payTotal.toLocaleString("en-IN")}`}
       </button>
 
       <p style={{ fontSize: 12, color: "#626568", textAlign: "center", margin: "12px 0 0" }}>

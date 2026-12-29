@@ -18,6 +18,7 @@ import { zValidator } from "@hono/zod-validator";
 import { z } from "zod";
 import type { Env, Variables } from "../../types.js";
 import { RAZORPAY_ENABLED } from "../../lib/payment-gateway.js";
+import { DEFAULT_CARD_CHARGES, readCardCharges } from "../../lib/card-charges.js";
 import { DEFAULT_EMAIL_SETTINGS, emailLayout, getEmailSettings, resendKey, saveEmailSettings, sendMail } from "../../lib/email.js";
 import { emailLogs } from "@tripcod/db/schema";
 import { and, desc, eq, gte, sql } from "drizzle-orm";
@@ -66,6 +67,15 @@ const paymentsSchema = z.object({
   // Admin just switches it on for checkout.
   phonepe: z.object({ enabled: z.boolean() }).optional(),
   defaultGateway: z.enum(["RAZORPAY", "NOMOD"]).default("NOMOD"),
+  // Nomod's processing fee passed on to the payer (see lib/card-charges.ts).
+  cardCharges: z.object({
+    enabled:   z.boolean(),
+    customers: z.boolean().default(true),
+    agencies:  z.boolean().default(true),
+    ratePct:   z.number().min(0).max(20),
+    fixedAed:  z.number().min(0).max(100),
+    vatPct:    z.number().min(0).max(30),
+  }).optional(),
 });
 
 // Names of missing secrets only — never values.
@@ -83,6 +93,7 @@ settingsAdminRoutes.get("/payments", async (c) => {
       nomod: { enabled: false, apiKey: "", apiSecret: "", webhookSecret: "", environment: "production", allowTabby: true, allowTamara: true, configured: false },
       phonepe: phonepeStatus(c.env, null),
       defaultGateway: "NOMOD",
+      cardCharges: DEFAULT_CARD_CHARGES,
     });
   }
 
@@ -104,6 +115,7 @@ settingsAdminRoutes.get("/payments", async (c) => {
       allowTamara: saved.nomod?.allowTamara ?? true,
       configured: Boolean(saved.nomod?.apiKey),
     },
+    cardCharges: readCardCharges(saved),
     phonepe: phonepeStatus(c.env, saved),
   });
 });
@@ -137,6 +149,12 @@ settingsAdminRoutes.put("/payments", zValidator("json", paymentsSchema), async (
     } : (existing as any)?.nomod,
     phonepe: body.phonepe ?? (existing as any)?.phonepe,
   };
+  merged.cardCharges = body.cardCharges ?? (existing as any)?.cardCharges;
+  // Card charges are set at the card rate before the payer picks a method on
+  // Nomod's page; Tabby/Tamara cost more (6.77% + AED 1), so they go off with it.
+  if (merged.cardCharges?.enabled && merged.nomod) {
+    merged.nomod = { ...merged.nomod, allowTabby: false, allowTamara: false };
+  }
   // Nomod is the only gateway accepting new payments.
   if (!RAZORPAY_ENABLED) {
     merged.defaultGateway = "NOMOD";

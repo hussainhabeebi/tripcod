@@ -7,7 +7,7 @@ type Mode = "customer" | "guest";
 interface Segment { airline: string; airlineName: string; flightNumber: string; from: { code: string; city?: string; name?: string; terminal?: string }; to: { code: string; city?: string; name?: string; terminal?: string }; departure: string; arrival: string; durationMin?: number; cabinBaggage?: string; checkedBaggage?: string }
 interface Trip {
   id: string; status: string; pnr: string | null; origin: string; destination: string; departureDate: string | null;
-  currency: string; totalAmount: number; serviceFee: number; contactEmail: string | null; contactPhone: string | null; createdAt: string;
+  currency: string; totalAmount: number; serviceFee: number; cardCharges?: number; contactEmail: string | null; contactPhone: string | null; createdAt: string;
   passengers: { id: string; type: string; firstName: string; lastName: string }[];
   payments: { id: string; gateway: string; amount: number; currency: string; status: string; createdAt: string }[];
   cancellations: { id: string; status: string; supplierCharges: number | null; refundAmount: number | null; refundMethod: string; refundStatus: string; refundedAt: string | null; createdAt: string }[];
@@ -108,7 +108,7 @@ export default function TripDetail({ mode, id }: { mode: Mode; id?: string }) {
           <Info label="PNR" value={pnr ?? "Pending"} mono />
           <Info label="Booking ID" value={trip.id.slice(0, 8).toUpperCase()} mono />
           <Info label="Booked on" value={fmtDate(trip.createdAt)} />
-          <Info label="Total paid" value={inr(trip.totalAmount, trip.currency)} />
+          <Info label="Total paid" value={inr(trip.totalAmount + (trip.cardCharges ?? 0), trip.currency)} />
         </div>
       </section>
 
@@ -187,7 +187,8 @@ export default function TripDetail({ mode, id }: { mode: Mode; id?: string }) {
 
       <section style={{ ...card, marginTop: 12 }}>
         <h2 style={h2}>Payment</h2>
-        <div style={row}><span>Total paid</span><strong>{inr(trip.totalAmount, trip.currency)}</strong></div>
+        {(trip.cardCharges ?? 0) > 0 && <div style={row}><span>Card charges (non-refundable)</span><span>{inr(trip.cardCharges ?? 0, trip.currency)}</span></div>}
+        <div style={row}><span>Total paid</span><strong>{inr(trip.totalAmount + (trip.cardCharges ?? 0), trip.currency)}</strong></div>
         {trip.payments.map((p) => (
           <div key={p.id} style={row}>
             <small style={{ color: "#64748b" }}>{p.gateway === "WALLET" ? "Tripcod wallet" : p.gateway === "NOMOD" ? "Card (Nomod)" : p.gateway === "PHONEPE" ? "UPI / card (PhonePe)" : p.gateway} · {fmtDate(p.createdAt)}</small>
@@ -233,7 +234,8 @@ export default function TripDetail({ mode, id }: { mode: Mode; id?: string }) {
             </>
           ) : (
             <>
-              <div style={row}><span>You paid</span><span>{inr(quote.amountPaid, quote.currency)}</span></div>
+              <div style={row}><span>You paid</span><span>{inr(quote.amountPaid + (trip.cardCharges ?? 0), quote.currency)}</span></div>
+              {(trip.cardCharges ?? 0) > 0 && <div style={row}><span>Card charges (non-refundable)</span><span style={{ color: "#b91c1c" }}>−{inr(trip.cardCharges ?? 0, quote.currency)}</span></div>}
               <div style={row}><span>Airline & supplier cancellation charges</span><span style={{ color: "#b91c1c" }}>−{inr(quote.supplierCharges, quote.currency)}</span></div>
               {quote.serviceFee > 0 && <div style={row}><span>Tripcod service fee (non-refundable)</span><span style={{ color: "#b91c1c" }}>−{inr(quote.serviceFee, quote.currency)}</span></div>}
               <div style={{ ...row, fontSize: 17 }}><strong>Your refund</strong><strong style={{ color: "#166534" }}>{inr(quote.refundAmount, quote.currency)}</strong></div>

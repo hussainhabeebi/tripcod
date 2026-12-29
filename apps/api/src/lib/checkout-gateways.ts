@@ -38,6 +38,16 @@ export function gatewayAvailability(env: Env, settings: Record<string, any> | nu
 const PENDING_REUSE_MS = 15 * 60_000;
 const targetWhere = (t: CheckoutTarget) => eq(payments.bookingId, t.bookingId);
 
+// Card charges on a Nomod link (lib/card-charges.ts): `amount` is in the booking
+// currency and becomes bookings.convenienceFee on capture; `charged` is the
+// same charge in the payment currency, included in the checkout amount.
+export interface CheckoutCardCharge {
+  amount: number; currency: string;
+  charged: number; chargedCurrency: string;
+  fareAmount: number;                         // payment amount without the charge
+  ratePct: number; fixedAed: number; vatPct: number;
+}
+
 export interface CheckoutResult {
   paymentUrl: string;
   orderId:    string;
@@ -52,6 +62,7 @@ export async function createGatewayCheckout(
   p: {
     tenantId: string; settings: Record<string, any> | null; target: CheckoutTarget; gateway: Gateway;
     amount: number; currency: "INR" | "AED" | "USD"; returnUrl: string; title: string; fx?: Record<string, unknown>;
+    cardCharge?: CheckoutCardCharge;            // Nomod only; included in `amount`
   },
 ): Promise<CheckoutResult> {
   const product = p.target.kind;
@@ -76,18 +87,24 @@ export async function createGatewayCheckout(
     if (!p.settings?.nomod?.enabled || !apiKey) throw new HTTPException(503, { message: "Nomod is not enabled or its API key is missing" });
     const amount = p.amount.toFixed(2);
     const sep = p.returnUrl.includes("?") ? "&" : "?";
+    const cc = p.cardCharge && p.cardCharge.charged > 0 ? p.cardCharge : undefined;
+    const items = cc
+      ? [{ name: `${p.title} ${referenceId.slice(0, 8)}`, amount: cc.fareAmount.toFixed(2), quantity: 1 },
+         { name: "Card charges (non-refundable)", amount: cc.charged.toFixed(2), quantity: 1 }]
+      : [{ name: `${p.title} ${referenceId.slice(0, 8)}`, amount, quantity: 1 }];
     const linkRes = await fetch("https://api.nomod.com/v1/links", {
       method: "POST",
       headers: { "Content-Type": "application/json", "X-API-KEY": apiKey },
       body: JSON.stringify({
         currency: p.currency,
-        items: [{ name: `${p.title} ${referenceId.slice(0, 8)}`, amount, quantity: 1 }],
+        items,
         title: p.title,
         note: `Payment for ${product === "FLIGHT" ? "booking" : "hotel order"} ${referenceId}`,
         shipping_address_required: false,
         allow_tip: false,
-        allow_tabby: p.settings.nomod.allowTabby ?? true,
-        allow_tamara: p.settings.nomod.allowTamara ?? true,
+        // With card charges, Tabby/Tamara (6.77% + AED 1) stay off: the charge covers the card rate only.
+        allow_tabby: !cc && (p.settings.nomod.allowTabby ?? true),
+        allow_tamara: !cc && (p.settings.nomod.allowTamara ?? true),
         allow_service_fee: false,
         payment_expiry_limit: 1,
         success_url: `${p.returnUrl}${sep}result=success`,
@@ -106,7 +123,7 @@ export async function createGatewayCheckout(
     const [row] = await db.insert(payments).values({
       bookingId: referenceId,
       gateway: "NOMOD", gatewayOrderId: link.id, amount, currency: p.currency, status: "PENDING",
-      gatewayResponse: { linkId: link.id, linkUrl: link.url, ...(p.fx ? { fx: p.fx } : {}) },
+      gatewayResponse: { linkId: link.id, linkUrl: link.url, ...(p.fx ? { fx: p.fx } : {}), ...(cc ? { cardCharge: cc } : {}) },
     }).returning({ id: payments.id });
     await logPaymentEvent(db, { tenantId: p.tenantId, paymentId: row.id, product, referenceId, gateway: "NOMOD", event: "CHECKOUT_CREATED", status: "PENDING", amount: p.amount, currency: p.currency, gatewayRef: link.id });
     return { paymentUrl: link.url, orderId: link.id, amount: Number(link.amount ?? amount), currency: link.currency ?? p.currency, gateway: "NOMOD", reused: false };

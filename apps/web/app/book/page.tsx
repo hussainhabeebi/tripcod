@@ -13,6 +13,7 @@ import { bookingError } from "./booking-error";
 import { passengerNameProblem } from "./passenger-names";
 import { CURRENCY_EVENT, readPrefCurrency, savePrefCurrency } from "../lib/currency-pref";
 import { convertInr, fetchFxRates, formatIn, GCC, isDisplayCurrency, type DisplayCurrency, type FxRates } from "../lib/fx";
+import { cardCharge, type CardChargeRate } from "../lib/card-charges";
 
 type Passenger = {
   type: "ADULT" | "CHILD" | "INFANT";
@@ -225,6 +226,14 @@ export default function BookPage() {
     return () => window.removeEventListener(CURRENCY_EVENT, onChange);
   }, []);
   const aedRate = rates.AED ?? null;
+  // Card charges on Nomod payments (Admin → Settings → Payments); null = none.
+  const [cardRate, setCardRate] = useState<CardChargeRate | null>(null);
+  useEffect(() => {
+    fetch(`${apiUrl}/api/payments/config`, { headers: { "x-tenant-slug": "tripcod" } })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d: { cardCharges?: CardChargeRate | null } | null) => setCardRate(d?.cardCharges ?? null))
+      .catch(() => {});
+  }, [apiUrl]);
   const paymentOptions = usePaymentOptions();
   const [gateway, setGateway] = useState<OnlineGateway>("NOMOD");
   const [reviewing, setReviewing] = useState(false);
@@ -507,6 +516,11 @@ export default function BookPage() {
   const seatPrice = (key: string, code: string) => seatMaps?.find((m) => m.key === key)?.seats.find((s) => s.code === code)?.amount ?? 0;
   const seatSum = passengers.reduce((n, p) => n + (p.type === "INFANT" ? 0 : Object.entries(p.seat).reduce((m, [k, c]) => m + (c ? seatPrice(k, c) : 0), 0)), 0);
   const grandTotal = (fare?.totalFare ?? 0) + ssrSum + seatSum;
+  // Added when paying by card (not from the wallet). The fare is in INR.
+  // Nomod only: PhonePe (INR) payments carry no card charges.
+  const paysByNomod = !(gateway === "PHONEPE" && payCurrency === "INR");
+  const cardFee = cardRate && paysByNomod && !walletOffer && grandTotal > 0 ? cardCharge(grandTotal, "INR", cardRate, aedRate) : 0;
+  const payTotal = Math.round((grandTotal + cardFee) * 100) / 100;
 
   // A new fare session invalidates the seat map and any seats picked from it.
   useEffect(() => {
@@ -1221,8 +1235,9 @@ export default function BookPage() {
         <div className="spacer" />
         <div className="pay">
           <div>
-            <span>Total{inForeign && grandTotal > 0 ? ` ≈ ${money.format(grandTotal)}` : ""}{chargedNote(grandTotal) ? ` · ${chargedNote(grandTotal)}` : ""}</span>
-            <b>{fare ? shownTotal(grandTotal) : "—"}</b>
+            {cardFee > 0 && <span>Fare {shownTotal(grandTotal)} + card charges {amt(cardFee)} (non-refundable)</span>}
+            <span>Total{inForeign && payTotal > 0 ? ` ≈ ${money.format(payTotal)}` : ""}{chargedNote(payTotal) ? ` · ${chargedNote(payTotal)}` : ""}</span>
+            <b>{fare ? shownTotal(payTotal) : "—"}</b>
             {currencySwitch && <div className="paySwitch">{currencySwitch}</div>}
           </div>
           <button disabled={!fare || submitting || fareExpired || bookingUncertain}>

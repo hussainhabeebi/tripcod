@@ -159,8 +159,12 @@ export async function capturePayment(db: Db, env: Env, input: CaptureInput, deps
     return "DUPLICATE_CHARGE";
   }
 
+  // Card charges paid on this checkout (booking currency, lib/card-charges.ts). Kept
+  // apart from totalAmount, which drives the supplier payment and refunds; 0 for
+  // PhonePe and links without card charges.
+  const cardCharge = Number((claimed.gatewayResponse as { cardCharge?: { amount?: number } } | null)?.cardCharge?.amount ?? 0);
   const [booking] = await db.update(bookings)
-    .set({ status: "PAYMENT_PENDING", updatedAt: new Date() })
+    .set({ status: "PAYMENT_PENDING", convenienceFee: (cardCharge > 0 ? cardCharge : 0).toFixed(2), updatedAt: new Date() })
     .where(and(eq(bookings.id, claimed.bookingId), inArray(bookings.status, ["HELD", "PAYMENT_PENDING"])))
     .returning({ id: bookings.id });
   if (!booking) {
